@@ -1,0 +1,14 @@
+* text=auto eol=lf
+
+*.sh text eol=lf
+scripts/* text eol=lf
+config/openbox/autostart text eol=lf
+config/**/*.conf text eol=lf
+config/**/*.service text eol=lf
+config/**/*.xml text eol=lf
+config/**/*.cfg text eol=lf
+config/**/*.rules text eol=lf
+config/**/*.plymouth text eol=lf
+config/**/*.script text eol=lf
+autoinstall/* text eol=lf
+.github/workflows/*.yml text eol=lf

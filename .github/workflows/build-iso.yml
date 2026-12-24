@@ -1,0 +1,188 @@
+name: MOS-Virt - Validate & Build ISO
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ubuntu_iso_url:
+        description: "URL direta da ISO Ubuntu Server 26.04 amd64 (vazio = auto-detectar)"
+        required: false
+        type: string
+        default: ""
+      username:
+        description: "Usuario operador da sessao integrada"
+        required: false
+        type: string
+        default: "reims"
+      hostname:
+        description: "Hostname do sistema"
+        required: false
+        type: string
+        default: "osx-reims-os"
+      display_mode:
+        description: "Servidor grafico da sessao"
+        required: false
+        type: choice
+        options:
+          - x11
+          - wayland
+        default: x11
+      gpu_mode:
+        description: "Instalacao de drivers Vulkan"
+        required: false
+        type: choice
+        options:
+          - auto
+          - mesa
+          - nvidia
+          - skip
+        default: auto
+      autostart_vm_id:
+        description: "ID numerico da VM para abrir direto no boot (vazio = console OSX-REIMS)"
+        required: false
+        type: string
+        default: ""
+      poweroff_on_vm_exit:
+        description: "Desligar o PC quando a VM autostart encerrar"
+        required: false
+        type: boolean
+        default: false
+      nested_virt:
+        description: "Ativar virtualizacao aninhada (nested=1) no KVM"
+        required: false
+        type: boolean
+        default: false
+      lock_tty:
+        description: "Bloquear console administrativo tty2 (Ctrl+Alt+F2)"
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  validate:
+    name: Validar scripts e configuracoes
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Instalar ferramentas de validacao
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxml2-utils python3-yaml shellcheck
+
+      - name: Validar sintaxe Bash (bash -n)
+        run: |
+          for f in scripts/* config/openbox/autostart; do
+            echo "Checando: $f"
+            bash -n "$f"
+          done
+
+      - name: Validar XML e YAML
+        run: |
+          xmllint --noout config/openbox/rc.xml
+          python3 -c "import yaml; yaml.safe_load(open('autoinstall/user-data.template', encoding='utf-8'))"
+
+      - name: Analise estatica (shellcheck, avisos nao bloqueantes)
+        run: |
+          shellcheck -S error scripts/* config/openbox/autostart
+
+  build-iso:
+    name: Gerar ISO MOS-Virt (OSX-REIMS OS)
+    needs: validate
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verificar espaco em disco e instalar dependencias
+        run: |
+          df -h
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xorriso p7zip-full openssl python3 curl ca-certificates
+
+      - name: Baixar ISO oficial Ubuntu Server 26.04 LTS (amd64)
+        env:
+          INPUT_URL: ${{ inputs.ubuntu_iso_url }}
+        run: |
+          set -euo pipefail
+          URL="$INPUT_URL"
+          if [[ -z "$URL" ]]; then
+            echo "Procurando ISO mais recente do Ubuntu Server 26.04 LTS (amd64)..."
+            for base in \
+              "https://releases.ubuntu.com/26.04/" \
+              "https://releases.ubuntu.com/resolute/" \
+              "https://cdimage.ubuntu.com/ubuntu-server/daily-live/current/"; do
+              iso_name="$(curl -fsSL "$base" 2>/dev/null \
+                | grep -oE '(ubuntu-26\.04(\.[0-9]+)?-live-server-amd64\.iso|resolute-live-server-amd64\.iso)' \
+                | sort -u | tail -n1 || true)"
+              if [[ -n "$iso_name" ]]; then
+                URL="${base}${iso_name}"
+                break
+              fi
+            done
+          fi
+          if [[ -z "$URL" ]]; then
+            echo "ERRO: Nao foi possivel localizar automaticamente a ISO do Ubuntu Server 26.04."
+            echo "Execute o workflow novamente informando 'ubuntu_iso_url'."
+            exit 1
+          fi
+          echo "Baixando: $URL"
+          curl -fL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/ubuntu-server.iso" "$URL"
+          ls -lh "$RUNNER_TEMP/ubuntu-server.iso"
+
+      - name: Construir ISO bootavel
+        env:
+          APPLIANCE_PASSWORD: ${{ secrets.APPLIANCE_PASSWORD }}
+          IN_USER: ${{ inputs.username }}
+          IN_HOST: ${{ inputs.hostname }}
+          IN_DISPLAY: ${{ inputs.display_mode }}
+          IN_GPU: ${{ inputs.gpu_mode }}
+          IN_AUTOSTART: ${{ inputs.autostart_vm_id }}
+          IN_POWEROFF: ${{ inputs.poweroff_on_vm_exit }}
+          IN_NESTED: ${{ inputs.nested_virt }}
+          IN_LOCK_TTY: ${{ inputs.lock_tty }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${APPLIANCE_PASSWORD:-}" ]]; then
+            echo "::warning::Secret APPLIANCE_PASSWORD nao definido; usando senha inicial padrao 'reims'. Troque apos instalar!"
+            export APPLIANCE_PASSWORD="reims"
+          fi
+
+          chmod +x scripts/*
+          mkdir -p out
+          OUT_ISO="out/mos-virt-osx-reims-os-26.04-amd64.iso"
+
+          ARGS=(
+            --ubuntu-iso "$RUNNER_TEMP/ubuntu-server.iso"
+            --output "$OUT_ISO"
+            --user "${IN_USER:-reims}"
+            --hostname "${IN_HOST:-osx-reims-os}"
+            --display "${IN_DISPLAY:-x11}"
+            --gpu "${IN_GPU:-auto}"
+          )
+          [[ -n "${IN_AUTOSTART:-}" ]] && ARGS+=(--autostart-vm "$IN_AUTOSTART")
+          [[ "${IN_POWEROFF:-false}" == "true" ]] && ARGS+=(--poweroff-on-vm-exit)
+          [[ "${IN_NESTED:-false}" == "true" ]] && ARGS+=(--nested-virt)
+          [[ "${IN_LOCK_TTY:-false}" == "true" ]] && ARGS+=(--lock-tty)
+
+          ./scripts/build-iso.sh "${ARGS[@]}"
+          (cd out && sha256sum "$(basename "$OUT_ISO")" > "$(basename "$OUT_ISO").sha256")
+          ls -lh out/
+          cat out/*.sha256
+
+      - name: Publicar ISO como Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mos-virt-osx-reims-os-26.04-amd64-iso
+          path: |
+            out/*.iso
+            out/*.sha256
+          compression-level: 0
+          retention-days: 14

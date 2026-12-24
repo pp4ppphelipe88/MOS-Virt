@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+#
+# reims-vm-shutdown
+#
+# Envia sinal ACPI de desligamento (QMP system_powerdown) para qualquer VM
+# QEMU/Reims vGPU ativa antes que o Linux desligue ou reinicie, evitando
+# corrupcao do disco persistente macos.img.
+set -uo pipefail
+
+TIMEOUT="${REIMS_SHUTDOWN_TIMEOUT:-45}"
+
+# Verifica se ha algum processo qemu-system-x86_64 em execucao
+if ! pgrep -x qemu-system-x86_64 >/dev/null 2>&1; then
+  exit 0
+fi
+
+# Descobre sockets QMP ativos (padrao do boot-x86-uniha.sh: qmp.sock ou qmp-*.sock)
+mapfile -t SOCKETS < <(
+  find /opt /home /run -maxdepth 7 \( -name 'qmp.sock' -o -name 'qmp-*.sock' \) -type s 2>/dev/null \
+    | sort -u || true
+)
+
+# Se nenhum socket for encontrado, tenta tambem sockets abertos pelo processo QEMU
+if [[ ${#SOCKETS[@]} -eq 0 ]] && command -v ss >/dev/null 2>&1; then
+  mapfile -t SOCKETS < <(
+    ss -xlp 2>/dev/null | awk '/qemu-system-x86/ && /qmp/ {for(i=1;i<=NF;i++) if($i ~ /\.sock$/) print $i}' | sort -u || true
+  )
+fi
+
+if [[ ${#SOCKETS[@]} -gt 0 ]] && command -v python3 >/dev/null 2>&1; then
+  for sock in "${SOCKETS[@]}"; do
+    [[ -S "$sock" ]] || continue
+    python3 - "$sock" <<'PY' 2>/dev/null || true
+import json, socket, sys
+path = sys.argv[1]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(3.0)
+try:
+    s.connect(path)
+    # Greeting
+    s.recv(4096)
+    s.sendall(json.dumps({"execute": "qmp_capabilities"}).encode() + b"\n")
+    s.recv(4096)
+    s.sendall(json.dumps({"execute": "system_powerdown"}).encode() + b"\n")
+    s.recv(4096)
+except Exception:
+    pass
+finally:
+    s.close()
+PY
+  done
+  echo "reims-vm-shutdown: sinal ACPI system_powerdown enviado; aguardando ate ${TIMEOUT}s..."
+else
+  echo "reims-vm-shutdown: enviando SIGTERM ao QEMU (sem socket QMP disponivel)..."
+  pkill -TERM -x qemu-system-x86_64 2>/dev/null || true
+fi
+
+# Aguarda o encerramento limpo das VMs
+for ((i = 0; i < TIMEOUT; i++)); do
+  if ! pgrep -x qemu-system-x86_64 >/dev/null 2>&1; then
+    echo "reims-vm-shutdown: todas as VMs foram desligadas com seguranca."
+    exit 0
+  fi
+  sleep 1
+done
+
+echo "reims-vm-shutdown: timeout atingido; forcando encerramento restante."
+pkill -TERM -x qemu-system-x86_64 2>/dev/null || true
+sleep 3
+exit 0

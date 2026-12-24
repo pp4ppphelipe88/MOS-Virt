@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+#
+# reims-os-ctl -- utilitario de administracao do OSX-REIMS OS
+#
+# Uso:
+#   reims-os-ctl status                     Saude de KVM, Vulkan, rede, servicos e OSX-REIMS
+#   reims-os-ctl autostart-vm <ID>|off      Define a VM macOS que abre direto no boot
+#   reims-os-ctl poweroff-on-exit on|off    Desliga o PC quando a VM autostart encerrar
+#   reims-os-ctl display x11|wayland        Troca o servidor grafico do proximo boot
+#   reims-os-ctl network-menu               Mostra interfaces e status da bridge osxbr0
+#   reims-os-ctl install-deb <arquivo>      Instala/atualiza seu pacote .deb oficial
+#   reims-os-ctl graceful-shutdown          Envia ACPI shutdown via QMP para VMs ativas
+#   reims-os-ctl reboot                     Reinicia o sistema (com shutdown limpo da VM)
+#   reims-os-ctl poweroff                   Desliga o sistema (com shutdown limpo da VM)
+set -euo pipefail
+
+CONF="/etc/osx-reims-os/appliance.conf"
+
+die() { printf 'reims-os-ctl: %s\n' "$*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+conf_set() {
+  local key="$1" val="$2"
+  [[ $EUID -eq 0 ]] || die "Execute com sudo."
+  [[ -r "$CONF" ]] || die "$CONF nao encontrado."
+  if grep -qE "^${key}=" "$CONF"; then
+    sed -i "s|^${key}=.*|${key}=${val}|" "$CONF"
+  else
+    printf '%s=%s\n' "$key" "$val" >> "$CONF"
+  fi
+}
+
+cmd_status() {
+  echo "=== OSX-REIMS OS - Status do Sistema ==="
+  echo
+  if [[ -r /etc/os-release ]]; then
+    echo "Base      : $(. /etc/os-release && echo "${PRETTY_NAME:-desconhecido}")"
+  fi
+  echo "Kernel    : $(uname -r)"
+  echo "CPU       : $(grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | xargs || echo '?')"
+  echo "Memoria   : $(free -h 2>/dev/null | awk '/Mem:/ {print $2 " total, " $7 " disponivel"}' || echo '?')"
+  echo "Disco (/) : $(df -h / 2>/dev/null | awk 'NR==2 {print $4 " livres de " $2 " (" $5 " usado)"}' || echo '?')"
+
+  if [[ -r "$CONF" ]]; then
+    # shellcheck disable=SC1090
+    . "$CONF"
+    echo "Usuario   : ${APPLIANCE_USER:-?}"
+    echo "Display   : ${DISPLAY_MODE:-x11}"
+    echo "Autostart : ${AUTOSTART_VM_ID:-desativado (abre console OSX-REIMS)}"
+    echo "PoweroffVM: $([[ "${POWEROFF_ON_VM_EXIT:-0}" == "1" ]] && echo 'sim' || echo 'nao')"
+  fi
+
+  echo
+  echo "--- Servicos integrados ---"
+  for unit in osx-reims-os-session.service reims-vm-shutdown.service; do
+    printf '%-30s : %s (%s)\n' "$unit" \
+      "$(systemctl is-active "$unit" 2>/dev/null || echo 'inativo')" \
+      "$(systemctl is-enabled "$unit" 2>/dev/null || echo 'desabilitado')"
+  done
+  if have plymouth; then
+    echo "Tema Plymouth                  : $(update-alternatives --query default.plymouth 2>/dev/null | awk '/Value:/ {print $2}' || echo '?')"
+  fi
+
+  echo
+  echo "--- Virtualizacao (KVM) ---"
+  if [[ -e /dev/kvm ]]; then
+    ls -l /dev/kvm
+  else
+    echo "ERRO: /dev/kvm nao existe. Ative Intel VT-x ou AMD-V na BIOS/UEFI."
+  fi
+  if [[ -r /sys/module/kvm/parameters/ignore_msrs ]]; then
+    echo "ignore_msrs        : $(cat /sys/module/kvm/parameters/ignore_msrs)"
+  fi
+  echo "vm.max_map_count   : $(sysctl -n vm.max_map_count 2>/dev/null || echo '?')"
+
+  echo
+  echo "--- GPU / Vulkan ---"
+  if have lspci; then
+    lspci | grep -iE 'vga|3d|display' || echo "Nenhuma GPU listada."
+  fi
+  if have vulkaninfo; then
+    vulkaninfo --summary 2>/dev/null | grep -E 'deviceName|driverName|apiVersion|GPU' | head -n 20 || echo "vulkaninfo nao retornou dispositivos Vulkan."
+  else
+    echo "vulkaninfo nao instalado."
+  fi
+
+  echo
+  echo "--- Rede ---"
+  ip -br addr show 2>/dev/null || true
+  if [[ -x /usr/lib/osx-reims/osx-reims-net ]]; then
+    echo
+    echo "--- Bridge OSX-REIMS ---"
+    /usr/lib/osx-reims/osx-reims-net status 2>/dev/null || true
+  fi
+
+  echo
+  echo "--- OSX-REIMS ---"
+  if have osx-reims; then
+    echo "Binario   : $(command -v osx-reims)"
+    dpkg-query -W -f='Pacote    : ${Package} ${Version} (${Status})\n' osx-reims 2>/dev/null || true
+  else
+    echo "OSX-REIMS : NAO instalado (use: sudo reims-os-ctl install-deb <arquivo.deb>)"
+  fi
+  if [[ -x /opt/reims-vgpu/build/qemu-install/bin/qemu-system-x86_64 ]]; then
+    echo "Reims vGPU: instalado em /opt/reims-vgpu"
+  else
+    echo "Reims vGPU: ainda nao compilado (execute: osx-reims setup)"
+  fi
+}
+
+cmd_autostart_vm() {
+  local val="${1:-}"
+  case "$val" in
+    off|none|"")
+      conf_set AUTOSTART_VM_ID '""'
+      echo "Autostart de VM desativado. No proximo boot, abrira o console OSX-REIMS."
+      ;;
+    *[!0-9]*)
+      die "Uso: sudo reims-os-ctl autostart-vm <ID_NUMERICO>|off"
+      ;;
+    *)
+      conf_set AUTOSTART_VM_ID "\"${val}\""
+      echo "Autostart configurado para VM #${val}. No proximo boot, ela abrira direto em tela cheia."
+      ;;
+  esac
+}
+
+cmd_poweroff_on_exit() {
+  local val="${1:-}"
+  case "$val" in
+    on|1|yes|true)
+      conf_set POWEROFF_ON_VM_EXIT "1"
+      echo "Ativado: desligar a VM autostart desligara o computador automaticamente."
+      ;;
+    off|0|no|false)
+      conf_set POWEROFF_ON_VM_EXIT "0"
+      echo "Desativado: ao desligar a VM autostart, o sistema volta ao console OSX-REIMS."
+      ;;
+    *)
+      die "Uso: sudo reims-os-ctl poweroff-on-exit on|off"
+      ;;
+  esac
+}
+
+cmd_network_menu() {
+  echo "=== Rede do OSX-REIMS OS ==="
+  ip -br addr show 2>/dev/null || true
+  echo
+  if [[ -x /usr/lib/osx-reims/osx-reims-net ]]; then
+    echo "Estado da bridge (osxbr0):"
+    /usr/lib/osx-reims/osx-reims-net status || true
+    echo
+    echo "Ativar bridge em porta com cabo: sudo /usr/lib/osx-reims/osx-reims-net on <interface>"
+    echo "Desativar bridge               : sudo /usr/lib/osx-reims/osx-reims-net off"
+  else
+    echo "osx-reims-net ainda nao esta instalado."
+  fi
+}
+
+cmd_display() {
+  local mode="${1:-}"
+  [[ $EUID -eq 0 ]] || die "Execute com sudo: sudo reims-os-ctl display $mode"
+  case "$mode" in x11|wayland) ;; *) die "Uso: sudo reims-os-ctl display x11|wayland" ;; esac
+  [[ -r "$CONF" ]] || die "$CONF nao encontrado."
+  if [[ "$mode" == "wayland" ]] && ! have cage; then
+    apt-get update && apt-get install -y --no-install-recommends cage foot seatd xwayland mako-notifier
+    local user
+    user="$(. "$CONF" && echo "${APPLIANCE_USER:-reims}")"
+    usermod -aG seat "$user" >/dev/null 2>&1 || true
+    systemctl enable --now seatd.service >/dev/null 2>&1 || true
+  fi
+  if [[ "$mode" == "x11" ]] && ! have startx; then
+    apt-get update && apt-get install -y --no-install-recommends \
+      xserver-xorg-core xserver-xorg-input-libinput xinit openbox xterm x11-xserver-utils dbus-x11
+  fi
+  conf_set DISPLAY_MODE "\"${mode}\""
+  echo "Sessao grafica alterada para '${mode}'. Reinicie para aplicar: sudo reboot"
+}
+
+cmd_install_deb() {
+  local deb="${1:-}"
+  [[ -n "$deb" ]] || die "Informe o caminho do arquivo .deb."
+  [[ -f "$deb" ]] || die "Arquivo nao encontrado: $deb"
+  if [[ $EUID -eq 0 ]]; then
+    apt-get update && apt-get install -y "$deb"
+  else
+    sudo apt-get update && sudo apt-get install -y "$deb"
+  fi
+  echo "Pacote instalado."
+}
+
+case "${1:-}" in
+  status)           cmd_status ;;
+  autostart-vm)     shift; cmd_autostart_vm "${1:-}" ;;
+  poweroff-on-exit) shift; cmd_poweroff_on_exit "${1:-}" ;;
+  network-menu)     cmd_network_menu ;;
+  display)          shift; cmd_display "${1:-}" ;;
+  install-deb)      shift; cmd_install_deb "${1:-}" ;;
+  graceful-shutdown) exec /usr/local/bin/reims-vm-shutdown ;;
+  reboot)           systemctl reboot ;;
+  poweroff)         systemctl poweroff ;;
+  -h|--help|"")
+    sed -n '3,15p' "$0" | sed 's/^# \{0,1\}//'
+    ;;
+  *)
+    die "Subcomando desconhecido: $1 (use --help)"
+    ;;
+esac

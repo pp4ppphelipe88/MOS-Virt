@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+#
+# reims-kiosk-session
+#
+# Sessao integrada do OSX-REIMS OS.
+# Ao ligar o computador, o sistema entra DIRETO no OSX-REIMS ou na VM macOS
+# configurada (sem menu intermediario nem desktop Linux):
+#
+#   1. Sem osx-reims instalado  -> aguarda/detecta o .deb oficial (USB ou scp)
+#   2. Sem Reims vGPU compilado -> abre direto o `osx-reims setup`
+#   3. Com AUTOSTART_VM_ID      -> inicia direto a VM macOS (e opcionalmente
+#                                  desliga o PC quando a VM for desligada)
+#   4. Caso contrario           -> abre direto o console oficial `osx-reims`
+set -uo pipefail
+
+export TERM="${TERM:-xterm-256color}"
+export LANG="${LANG:-pt_BR.UTF-8}"
+
+CONF="/etc/osx-reims-os/appliance.conf"
+DISPLAY_MODE="x11"
+AUTOSTART_VM_ID=""
+POWEROFF_ON_VM_EXIT=0
+[[ -r "$CONF" ]] && . "$CONF" || true
+
+APP_BIN="/usr/bin/osx-reims"
+REIMS_QEMU="/opt/reims-vgpu/build/qemu-install/bin/qemu-system-x86_64"
+
+have() { command -v "$1" >/dev/null 2>&1; }
+clear_screen() { printf '\033[2J\033[H'; }
+
+osx_installed() { [[ -x "$APP_BIN" ]] || have osx-reims; }
+reims_ready() { [[ -x "$REIMS_QEMU" ]]; }
+
+# Se chamado diretamente pelo Openbox/Cage sem terminal grafico, abre em fullscreen
+if [[ "${REIMS_OS_IN_TERMINAL:-0}" != "1" ]]; then
+  if [[ -n "${WAYLAND_DISPLAY:-}" ]] && have foot; then
+    exec foot --fullscreen --title="OSX-REIMS OS" env REIMS_OS_IN_TERMINAL=1 "$0"
+  elif [[ -n "${DISPLAY:-}" ]] && have xterm; then
+    exec xterm -fullscreen -title "OSX-REIMS OS" -e env REIMS_OS_IN_TERMINAL=1 "$0"
+  fi
+fi
+
+# Garante audio PipeWire ativo
+if have systemctl; then
+  systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service >/dev/null 2>&1 || true
+fi
+
+run_osx_bin() {
+  local bin="osx-reims"
+  [[ -x "$APP_BIN" ]] && bin="$APP_BIN"
+  "$bin" "$@"
+}
+
+# --- 1. Caso o pacote .deb oficial ainda nao esteja instalado -----------------
+wait_for_deb() {
+  while ! osx_installed; do
+    clear_screen
+    cat <<'EOF'
+========================================================================
+                         OSX-REIMS OS
+========================================================================
+
+  O pacote oficial OSX-REIMS ainda nao esta instalado neste sistema.
+
+  Opcao A: Conecte um pendrive com o arquivo osx-reims_*_amd64.deb
+           e pressione [Enter] para verificar automaticamente.
+
+  Opcao B: Envie o arquivo por SSH/SCP e instale via:
+           sudo reims-os-ctl install-deb ./osx-reims_<versao>_amd64.deb
+
+  [Enter] Procurar .deb   |   [R] Reiniciar   |   [P] Desligar
+
+EOF
+    read -r -n 1 key
+    echo
+    case "${key:-}" in
+      r|R) systemctl reboot; exit 0 ;;
+      p|P) systemctl poweroff; exit 0 ;;
+      *)
+        found="$(find /media /mnt /run/media "$HOME" -maxdepth 4 -name 'osx-reims_*_amd64.deb' -type f -print -quit 2>/dev/null || true)"
+        if [[ -n "$found" ]]; then
+          echo "Pacote encontrado: $found"
+          sudo /usr/local/bin/reims-os-ctl install-deb "$found" || true
+          sleep 2
+        else
+          echo "Nenhum arquivo osx-reims_*_amd64.deb encontrado."
+          sleep 2
+        fi
+        ;;
+    esac
+  done
+}
+
+# --- 2. Primeira preparacao (aceite da EULA + build do Reims vGPU) ------------
+ensure_reims_ready() {
+  while ! reims_ready; do
+    clear_screen
+    cat <<'EOF'
+========================================================================
+                   OSX-REIMS OS - Configuracao Inicial
+========================================================================
+
+  Iniciando a preparacao do OSX-REIMS (leitura/aceite da licenca e
+  compilacao do Reims vGPU). Requer conexao com a internet.
+
+EOF
+    sleep 1
+    run_osx_bin setup
+    local rc=$?
+    if reims_ready; then
+      break
+    fi
+    echo
+    echo "A preparacao nao foi concluida (codigo $rc)."
+    echo "  [Enter] Tentar novamente   |   [R] Reiniciar   |   [P] Desligar"
+    read -r -n 1 key
+    echo
+    case "${key:-}" in
+      r|R) systemctl reboot; exit 0 ;;
+      p|P) systemctl poweroff; exit 0 ;;
+      *) ;;
+    esac
+  done
+}
+
+# --- 3. Boot direto na VM macOS (quando configurado) --------------------------
+if osx_installed && reims_ready && [[ -n "${AUTOSTART_VM_ID}" && "${AUTOSTART_VM_ID}" =~ ^[0-9]+$ ]]; then
+  clear_screen
+  echo "Iniciando VM macOS #${AUTOSTART_VM_ID}..."
+  run_osx_bin start "$AUTOSTART_VM_ID" -y
+  vm_rc=$?
+  if (( vm_rc == 0 )) && [[ "${POWEROFF_ON_VM_EXIT}" == "1" ]]; then
+    echo "VM desligada. Desligando o sistema..."
+    systemctl poweroff
+    exit 0
+  fi
+  if (( vm_rc != 0 )); then
+    echo
+    echo "A VM #${AUTOSTART_VM_ID} encerrou com codigo ${vm_rc}."
+    echo "Abrindo console OSX-REIMS para diagnostico..."
+    sleep 2
+  fi
+fi
+
+# --- 4. Execucao principal integrada: direto no console oficial OSX-REIMS -----
+wait_for_deb
+ensure_reims_ready
+
+while true; do
+  clear_screen
+  run_osx_bin
+  rc=$?
+  clear_screen
+  if (( rc != 0 && rc != 130 )); then
+    echo "OSX-REIMS encerrou com codigo ${rc}."
+    echo
+  fi
+  cat <<'EOF'
+========================================================================
+                         OSX-REIMS OS
+========================================================================
+
+  [Enter] Abrir OSX-REIMS   |   [R] Reiniciar   |   [P] Desligar
+
+EOF
+  read -r -n 1 key
+  echo
+  case "${key:-}" in
+    r|R) systemctl reboot; exit 0 ;;
+    p|P) systemctl poweroff; exit 0 ;;
+    *) ;;
+  esac
+done

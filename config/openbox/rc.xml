@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Configuracao Openbox minima para o appliance OSX-REIMS OS.
+  Sem decoracoes, sem menus de apps extras, sem troca de area de trabalho,
+  com foco total no console OSX-REIMS e nas janelas da VM macOS (Reims vGPU).
+-->
+<openbox_config xmlns="http://openbox.org/3.4/rc"
+                xmlns:xi="http://www.w3.org/2001/XInclude">
+  <resistance>
+    <strength>0</strength>
+    <screen_edge_strength>0</screen_edge_strength>
+  </resistance>
+
+  <focus>
+    <focusNew>yes</focusNew>
+    <followMouse>no</followMouse>
+    <focusLast>yes</focusLast>
+    <underMouse>no</underMouse>
+    <focusDelay>0</focusDelay>
+    <raiseOnFocus>yes</raiseOnFocus>
+  </focus>
+
+  <placement>
+    <policy>Smart</policy>
+    <center>yes</center>
+    <monitor>Primary</monitor>
+    <primaryMonitor>1</primaryMonitor>
+  </placement>
+
+  <theme>
+    <name>Onyx</name>
+    <titleLayout>NL</titleLayout>
+    <keepBorder>no</keepBorder>
+    <animateIconify>no</animateIconify>
+  </theme>
+
+  <desktops>
+    <number>1</number>
+    <firstdesk>1</firstdesk>
+    <popupTime>0</popupTime>
+  </desktops>
+
+  <resize>
+    <drawContents>no</drawContents>
+    <popupShow>Never</popupShow>
+  </resize>
+
+  <keyboard>
+    <!-- Apenas Alt+Tab para alternar entre a janela da VM e o console OSX-REIMS -->
+    <keybind key="A-Tab">
+      <action name="NextWindow">
+        <finalactions>
+          <action name="Focus"/>
+          <action name="Raise"/>
+          <action name="Unshade"/>
+        </finalactions>
+      </action>
+    </keybind>
+    <keybind key="A-S-Tab">
+      <action name="PreviousWindow">
+        <finalactions>
+          <action name="Focus"/>
+          <action name="Raise"/>
+          <action name="Unshade"/>
+        </finalactions>
+      </action>
+    </keybind>
+    <!-- Sem atalhos para lancar outros apps ou fechar o gerenciador -->
+  </keyboard>
+
+  <mouse>
+    <dragThreshold>1</dragThreshold>
+    <doubleClickTime>500</doubleClickTime>
+    <screenEdgeWarpTime>0</screenEdgeWarpTime>
+    <context name="Frame">
+      <mousebind button="Left" action="Press">
+        <action name="Focus"/>
+        <action name="Raise"/>
+      </mousebind>
+    </context>
+    <context name="Client">
+      <mousebind button="Left" action="Press">
+        <action name="Focus"/>
+        <action name="Raise"/>
+      </mousebind>
+      <mousebind button="Middle" action="Press">
+        <action name="Focus"/>
+        <action name="Raise"/>
+      </mousebind>
+      <mousebind button="Right" action="Press">
+        <action name="Focus"/>
+        <action name="Raise"/>
+      </mousebind>
+    </context>
+    <context name="Root">
+      <!-- Sem menu de clique direito no desktop -->
+    </context>
+  </mouse>
+
+  <menu>
+    <!-- Sem menus -->
+  </menu>
+
+  <applications>
+    <!-- Console principal OSX-REIMS OS: sempre fullscreen e sem bordas -->
+    <application title="OSX-REIMS OS">
+      <decor>no</decor>
+      <maximized>yes</maximized>
+      <fullscreen>yes</fullscreen>
+      <focus>yes</focus>
+    </application>
+
+    <!-- Terminal do launcher OSX-REIMS -->
+    <application title="OSX-REIMS">
+      <decor>no</decor>
+      <maximized>yes</maximized>
+      <focus>yes</focus>
+    </application>
+
+    <!-- Janela da VM macOS (Reims vGPU / QEMU / SDL3) -->
+    <application title="*Reims*" type="normal">
+      <focus>yes</focus>
+      <layer>above</layer>
+    </application>
+    <application title="*macOS*" type="normal">
+      <focus>yes</focus>
+      <layer>above</layer>
+    </application>
+    <application class="*qemu*" type="normal">
+      <focus>yes</focus>
+      <layer>above</layer>
+    </application>
+  </applications>
+</openbox_config>

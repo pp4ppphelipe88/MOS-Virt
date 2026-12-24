@@ -1,0 +1,29 @@
+#!/bin/sh
+# Autostart do Openbox no appliance OSX-REIMS OS
+
+# Fundo preto limpo (sem wallpaper nem desktop)
+xsetroot -solid "#000000" 2>/dev/null || true
+
+# Carrega preferencias de fonte/cores do xterm
+[ -f "$HOME/.Xresources" ] && xrdb -merge "$HOME/.Xresources" 2>/dev/null || true
+
+# Desativa descanso de tela e DPMS
+xset s off 2>/dev/null || true
+xset s noblank 2>/dev/null || true
+xset -dpms 2>/dev/null || true
+
+# Esconde cursor ocioso quando fora de uso (ex.: no menu)
+if command -v unclutter >/dev/null 2>&1; then
+  unclutter --timeout 3 --hide-on-touch &
+fi
+
+# Notificacoes leves (ex.: aviso caso osx-reims-autostart falhe)
+if command -v dunst >/dev/null 2>&1; then
+  dunst &
+fi
+
+# Garante servico de audio PipeWire ativo para o QEMU (usb-audio + HDA chime)
+systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service 2>/dev/null || true
+
+# Inicia a sessao integrada OSX-REIMS OS em tela cheia
+/usr/local/bin/reims-kiosk-session &

@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+#
+# reims-display-launch
+#
+# Executado pelo servico systemd osx-reims-os-session.service no tty1.
+# Sobe diretamente o servidor grafico minimo (X11/Openbox ou Wayland/Cage)
+# sem passar por prompt de login, desktop Linux ou gerenciador de display pesado.
+set -euo pipefail
+
+CONF="/etc/osx-reims-os/appliance.conf"
+DISPLAY_MODE="x11"
+[[ -r "$CONF" ]] && . "$CONF" || true
+
+# Garante XDG_RUNTIME_DIR e DBUS para PipeWire / SDL3 / Vulkan
+UID_NUM="$(id -u)"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${UID_NUM}}"
+export XDG_VTNR="${XDG_VTNR:-1}"
+export XDG_SEAT="${XDG_SEAT:-seat0}"
+if [[ -S "${XDG_RUNTIME_DIR}/bus" && -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+fi
+
+# Garante PipeWire ativo para audio da VM macOS e chime do OpenCore
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service >/dev/null 2>&1 || true
+fi
+
+if [[ "$DISPLAY_MODE" == "wayland" ]] && command -v cage >/dev/null 2>&1; then
+  export XDG_SESSION_TYPE=wayland
+  export XDG_CURRENT_DESKTOP=cage
+  exec cage -s -- /usr/local/bin/reims-kiosk-session
+fi
+
+# Padrao recomendado: X11 + Openbox (sem popup "allow inhibiting shortcuts")
+export XDG_SESSION_TYPE=x11
+export DISPLAY=":0"
+exec startx "$HOME/.xinitrc" -- :0 vt1 -nocursor -keeptty -ardelay 250 -arinterval 30

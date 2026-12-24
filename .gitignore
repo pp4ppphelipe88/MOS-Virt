@@ -1,0 +1,21 @@
+# Pacotes e imagens binarias (nao versionar)
+*.iso
+*.iso.sha256
+*.deb
+*.tar
+*.tar.gz
+*.img
+*.qcow2
+*.vmdk
+*.fd
+*.rom
+*.log
+
+# Temporarios / SO
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+build/
+dist/
+out/

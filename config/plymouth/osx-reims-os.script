@@ -1,0 +1,80 @@
+// Tema Plymouth minimalista e integrado do OSX-REIMS OS
+// Fundo preto absoluto, titulo centralizado e barra de progresso fina.
+
+Window.SetBackgroundTopColor(0.0, 0.0, 0.0);
+Window.SetBackgroundBottomColor(0.0, 0.0, 0.0);
+
+screen_w = Window.GetWidth();
+screen_h = Window.GetHeight();
+
+title_image = Image.Text("OSX-REIMS OS", 0.92, 0.94, 0.96, 1.0, "DejaVu Sans Bold 26");
+title_sprite = Sprite(title_image);
+title_sprite.SetX(screen_w / 2 - title_image.GetWidth() / 2);
+title_sprite.SetY(screen_h / 2 - 42);
+title_sprite.SetZ(10);
+
+bar_w = 240;
+bar_h = 4;
+bar_x = screen_w / 2 - bar_w / 2;
+bar_y = screen_h / 2 + 24;
+
+// Trilha cinza escura
+bg_bar = Image(bar_w, bar_h);
+for (x = 0; x < bar_w; x++) {
+  for (y = 0; y < bar_h; y++) {
+    bg_bar.SetPixel(x, y, 0.16, 0.18, 0.22, 1.0);
+  }
+}
+bg_sprite = Sprite(bg_bar);
+bg_sprite.SetX(bar_x);
+bg_sprite.SetY(bar_y);
+bg_sprite.SetZ(5);
+
+// Barra de progresso branca
+fg_pixel = Image(1, bar_h);
+for (y = 0; y < bar_h; y++) {
+  fg_pixel.SetPixel(0, y, 0.90, 0.92, 0.96, 1.0);
+}
+fg_sprite = Sprite();
+fg_sprite.SetX(bar_x);
+fg_sprite.SetY(bar_y);
+fg_sprite.SetZ(8);
+
+progress_pos = 0;
+status_sprite = Sprite();
+
+fun boot_progress_callback(duration, progress) {
+  w = Math.Int(bar_w * progress);
+  if (w < 1) w = 1;
+  if (w > bar_w) w = bar_w;
+  fg_sprite.SetImage(fg_pixel.Scale(w, bar_h));
+}
+Plymouth.SetBootProgressFunction(boot_progress_callback);
+
+// Animacao sutil quando em modo indeterminado (ex.: firstboot / shutdown)
+fun refresh_callback() {
+  mode = Plymouth.GetMode();
+  if (mode == "shutdown" || mode == "reboot") {
+    progress_pos = (progress_pos + 3) % bar_w;
+    seg_w = 56;
+    if (progress_pos + seg_w > bar_w) seg_w = bar_w - progress_pos;
+    if (seg_w < 4) seg_w = 4;
+    fg_sprite.SetX(bar_x + progress_pos);
+    fg_sprite.SetImage(fg_pixel.Scale(seg_w, bar_h));
+  }
+}
+Plymouth.SetRefreshFunction(refresh_callback);
+
+fun message_callback(text) {
+  if (text == "") {
+    status_sprite.SetOpacity(0);
+    return;
+  }
+  msg_img = Image.Text(text, 0.60, 0.64, 0.70, 1.0, "DejaVu Sans 11");
+  status_sprite.SetImage(msg_img);
+  status_sprite.SetX(screen_w / 2 - msg_img.GetWidth() / 2);
+  status_sprite.SetY(bar_y + 20);
+  status_sprite.SetZ(10);
+  status_sprite.SetOpacity(1);
+}
+Plymouth.SetMessageFunction(message_callback);

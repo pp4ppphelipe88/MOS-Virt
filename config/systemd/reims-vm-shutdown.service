@@ -1,0 +1,15 @@
+[Unit]
+Description=OSX-REIMS OS - Desligamento limpo das VMs macOS via QMP ACPI
+DefaultDependencies=no
+Before=shutdown.target reboot.target halt.target
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true
+ExecStop=/usr/local/bin/reims-vm-shutdown
+RemainAfterExit=yes
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

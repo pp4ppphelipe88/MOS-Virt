@@ -1,0 +1,16 @@
+[Unit]
+Description=OSX-REIMS OS - Provisionamento do primeiro boot
+After=network-online.target
+Wants=network-online.target
+Before=getty@tty1.service
+ConditionPathExists=/opt/osx-reims-os/setup-pending
+
+[Service]
+Type=oneshot
+StandardOutput=journal+console
+StandardError=journal+console
+RemainAfterExit=no
+ExecStart=/opt/osx-reims-os/firstboot.sh
+
+[Install]
+WantedBy=multi-user.target
