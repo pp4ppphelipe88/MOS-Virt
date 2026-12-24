@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+#
+# reims-usb-handler
+#
+# Chamado pelo udev / systemd para:
+#   - montar automaticamente pendrives, HDs externos e cartoes SD USB
+#   - enviar notificacao discreta na sessao grafica ao conectar/remover USB
+set -uo pipefail
+
+CONF="/etc/osx-reims-os/appliance.conf"
+APPLIANCE_USER="reims"
+[[ -r "$CONF" ]] && . "$CONF" || true
+
+send_notify() {
+  local title="$1" body="$2" uid runtime_dir
+  command -v notify-send >/dev/null 2>&1 || return 0
+  uid="$(id -u "$APPLIANCE_USER" 2>/dev/null || true)"
+  [[ -n "$uid" ]] || return 0
+  runtime_dir="/run/user/${uid}"
+  [[ -d "$runtime_dir" ]] || return 0
+
+  # So envia se houver sessao grafica ativa (dunst/mako no DBUS do operador)
+  if [[ -S "${runtime_dir}/bus" ]]; then
+    runuser -u "$APPLIANCE_USER" -- env \
+      XDG_RUNTIME_DIR="$runtime_dir" \
+      DBUS_SESSION_BUS_ADDRESS="unix:path=${runtime_dir}/bus" \
+      DISPLAY=":0" \
+      notify-send -a "MOS-Virt USB" -t 4000 "$title" "$body" >/dev/null 2>&1 || true
+  fi
+}
+
+cmd_mount() {
+  local devname="${1:-}"
+  local dev="/dev/${devname}"
+  [[ -n "$devname" && -b "$dev" ]] || exit 0
+
+  # Ignora se ja estiver montado
+  if findmnt -rn -S "$dev" >/dev/null 2>&1; then
+    exit 0
+  fi
+
+  # Aguarda rapidamente o udisks2 indexar o dispositivo
+  local mountpoint=""
+  if command -v udisksctl >/dev/null 2>&1; then
+    local out="" i
+    for i in 1 2 3 4 5; do
+      if out="$(runuser -u "$APPLIANCE_USER" -- udisksctl mount -b "$dev" --no-user-interaction 2>/dev/null)"; then
+        mountpoint="$(printf '%s' "$out" | sed -n 's/^Mounted .* at \(.*\)\.\{0,1\}$/\1/p' | head -n1)"
+        mountpoint="${mountpoint%.}"
+        break
+      fi
+      # Se ja montado por outra chamada, encerra limpo
+      if findmnt -rn -S "$dev" >/dev/null 2>&1; then
+        exit 0
+      fi
+      sleep 1
+    done
+  fi
+
+  # Fallback via mount tradicional caso udisks2 nao esteja disponivel
+  if [[ -z "$mountpoint" ]] && ! findmnt -rn -S "$dev" >/dev/null 2>&1; then
+    local label safe_label
+    label="$(blkid -s LABEL -o value "$dev" 2>/dev/null || true)"
+    [[ -n "$label" ]] || label="$devname"
+    safe_label="$(printf '%s' "$label" | tr -cd 'A-Za-z0-9._-')"
+    [[ -n "$safe_label" ]] || safe_label="$devname"
+    mountpoint="/media/${APPLIANCE_USER}/${safe_label}"
+    mkdir -p "$mountpoint"
+    local uid gid
+    uid="$(id -u "$APPLIANCE_USER" 2>/dev/null || echo 1000)"
+    gid="$(id -g "$APPLIANCE_USER" 2>/dev/null || echo 1000)"
+    if mount -o "uid=${uid},gid=${gid},umask=0022" "$dev" "$mountpoint" 2>/dev/null \
+       || mount "$dev" "$mountpoint" 2>/dev/null; then
+      chown "$APPLIANCE_USER:$APPLIANCE_USER" "$mountpoint" 2>/dev/null || true
+    else
+      rmdir "$mountpoint" 2>/dev/null || true
+      mountpoint=""
+    fi
+  fi
+
+  if [[ -n "$mountpoint" ]]; then
+    logger -t mos-virt-usb "Dispositivo USB montado: ${dev} -> ${mountpoint}"
+    send_notify "Armazenamento USB conectado" "${dev} montado em ${mountpoint}"
+  else
+    logger -t mos-virt-usb "Nao foi possivel montar automaticamente ${dev}"
+  fi
+}
+
+format_vidpid() {
+  # Converte PRODUCT (ex.: "781/5581/100") para "0781:5581"
+  local raw="${1:-}" vid pid
+  if [[ "$raw" =~ ^([0-9a-fA-F]+)/([0-9a-fA-F]+) ]]; then
+    printf -v vid '%04x' "0x${BASH_REMATCH[1]}"
+    printf -v pid '%04x' "0x${BASH_REMATCH[2]}"
+    printf '%s:%s' "$vid" "$pid"
+  fi
+}
+
+cmd_notify() {
+  local action="$1" raw="${2:-}" vidpid="" label=""
+  vidpid="$(format_vidpid "$raw")"
+  if [[ -n "$vidpid" && "$action" == "add" ]] && command -v lsusb >/dev/null 2>&1; then
+    label="$(lsusb -d "$vidpid" 2>/dev/null | head -n1 | sed 's/^.*ID [0-9a-fA-F:]*[[:space:]]*//' || true)"
+  fi
+  if [[ -z "$label" ]]; then
+    [[ -n "$vidpid" ]] && label="Dispositivo USB (${vidpid})" || label="Dispositivo USB"
+  fi
+
+  if [[ "$action" == "add" ]]; then
+    logger -t mos-virt-usb "USB conectado: ${label} (${vidpid:-?})"
+    send_notify "USB conectado" "$label"
+  else
+    logger -t mos-virt-usb "USB removido: ${label} (${vidpid:-?})"
+    send_notify "USB removido" "$label"
+  fi
+}
+
+case "${1:-}" in
+  mount)         shift; cmd_mount "${1:-}" ;;
+  notify-add)    shift; cmd_notify add "$@" ;;
+  notify-remove) shift; cmd_notify remove "$@" ;;
+  *) exit 0 ;;
+esac

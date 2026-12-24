@@ -1,0 +1,9 @@
+[Unit]
+Description=MOS-Virt - Montagem automatica do dispositivo USB /dev/%I
+After=local-fs.target udisks2.service
+Wants=udisks2.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/reims-usb-handler mount %i
+TimeoutStartSec=30

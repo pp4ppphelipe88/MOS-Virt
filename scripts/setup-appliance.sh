@@ -148,7 +148,7 @@ if ! id -u "$APPLIANCE_USER" >/dev/null 2>&1; then
   info "Usuario '$APPLIANCE_USER' criado. Defina uma senha com: sudo passwd $APPLIANCE_USER"
 fi
 
-for grp in kvm video render audio input netdev plugdev; do
+for grp in kvm video render audio input netdev plugdev dialout; do
   getent group "$grp" >/dev/null 2>&1 || groupadd -r "$grp"
   usermod -aG "$grp" "$APPLIANCE_USER"
 done
@@ -190,6 +190,9 @@ COMMON_PKGS=(
   linux-firmware
   fonts-dejavu-core fonts-liberation
   wpasupplicant iw
+  # Deteccao e montagem automatica de pendrives, HDs externos e perifericos USB
+  udisks2 usbutils dosfstools exfatprogs ntfs-3g e2fsprogs
+  usb-modeswitch libmtp-runtime
 )
 
 if [[ $USE_PLYMOUTH -eq 1 ]]; then
@@ -224,6 +227,8 @@ else
 fi
 
 apt-get install -y --no-install-recommends "${COMMON_PKGS[@]}" "${GRAPHICS_PKGS[@]}"
+# Suporte opcional a HFS/HFS+ (caso o repositorio universe esteja ativo)
+apt-get install -y --no-install-recommends hfsprogs >/dev/null 2>&1 || true
 
 if [[ "$DISPLAY_MODE" == "x11" ]]; then
   update-alternatives --set x-terminal-emulator /usr/bin/xterm >/dev/null 2>&1 || true
@@ -323,6 +328,15 @@ chmod 0644 /etc/polkit-1/rules.d/50-osx-reims-os.rules
 install -m 0755 "$SCRIPT_DIR/reims-vm-shutdown" /usr/local/bin/reims-vm-shutdown
 install -m 0644 "$PROJECT_DIR/config/systemd/reims-vm-shutdown.service" \
   /etc/systemd/system/reims-vm-shutdown.service
+
+# Deteccao e montagem automatica de USB (pendrives, HDs externos, perifericos)
+log "Configurando deteccao e montagem automatica de dispositivos USB"
+install -m 0755 "$SCRIPT_DIR/reims-usb-handler" /usr/local/bin/reims-usb-handler
+install -m 0644 "$PROJECT_DIR/config/systemd/reims-usb-mount@.service" \
+  /etc/systemd/system/reims-usb-mount@.service
+install -d -m 0755 /etc/udev/rules.d
+install -m 0644 "$PROJECT_DIR/config/udev/99-osx-reims-usb.rules" \
+  /etc/udev/rules.d/99-osx-reims-usb.rules
 
 # --- 9. Identidade visual (Plymouth, GRUB, issue/motd) ------------------------
 # Mantem ID=ubuntu e VERSION_ID=26.04 intactos em /etc/os-release para que apt,
@@ -446,10 +460,15 @@ fi
 
 # --- 12. Habilita servicos nativos e define graphical.target ------------------
 systemctl daemon-reload
+systemctl enable udisks2.service >/dev/null 2>&1 || true
 systemctl disable getty@tty1.service >/dev/null 2>&1 || true
 systemctl enable osx-reims-os-session.service >/dev/null 2>&1 || true
 systemctl enable reims-vm-shutdown.service >/dev/null 2>&1 || true
 systemctl set-default graphical.target >/dev/null 2>&1 || true
+if command -v udevadm >/dev/null 2>&1; then
+  udevadm control --reload-rules >/dev/null 2>&1 || true
+  udevadm trigger --subsystem-match=usb --subsystem-match=block >/dev/null 2>&1 || true
+fi
 
 cat <<EOF
 

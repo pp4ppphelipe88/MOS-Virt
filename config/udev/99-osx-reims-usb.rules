@@ -1,0 +1,24 @@
+# Regras udev do MOS-Virt (OSX-REIMS OS) para deteccao e uso automatico de USB
+
+# 1. Libera acesso ao grupo 'plugdev' em dispositivos USB (exceto root hubs 1d6b)
+#    Permite passthrough USB (QEMU usb-host), ADB, MTP, controles, seriais etc.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}!="1d6b", GROUP="plugdev", MODE="0660"
+
+# 2. Monta automaticamente qualquer pendrive, HD externo ou cartao SD USB
+#    (particoes e discos inteiros sem tabela de particao / superfloppy)
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_USAGE}=="filesystem", ENV{DEVTYPE}=="partition", \
+  TAG+="systemd", ENV{SYSTEMD_WANTS}+="reims-usb-mount@%k.service"
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_USAGE}=="filesystem", ENV{DEVTYPE}=="disk", \
+  TAG+="systemd", ENV{SYSTEMD_WANTS}+="reims-usb-mount@%k.service"
+
+# 3. Leitores de cartao SD/MMC internos ou USB
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_DRIVE_FLASH_SD}=="1", ENV{ID_FS_USAGE}=="filesystem", \
+  TAG+="systemd", ENV{SYSTEMD_WANTS}+="reims-usb-mount@%k.service"
+
+# 4. Notifica conexao/remocao de outros dispositivos USB na sessao grafica
+#    Passa apenas o identificador PRODUCT (vid/pid/bcd) sem risco de espacos.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{PRODUCT}!="1d6b/*", \
+  RUN+="/usr/bin/systemd-run --no-block --quiet /usr/local/bin/reims-usb-handler notify-add $env{PRODUCT}"
+
+ACTION=="remove", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{PRODUCT}!="1d6b/*", \
+  RUN+="/usr/bin/systemd-run --no-block --quiet /usr/local/bin/reims-usb-handler notify-remove $env{PRODUCT}"
