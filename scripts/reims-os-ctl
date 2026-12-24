@@ -4,8 +4,8 @@
 #
 # Uso:
 #   reims-os-ctl status                     Saude de KVM, Vulkan, rede, servicos e OSX-REIMS
-#   reims-os-ctl usb [list|mount|eject|attach|detach]
-#                                           Lista/monta/ejeta USB ou anexa na VM via QMP
+#   reims-os-ctl usb [list|status|auto|hid|mount|eject|attach|detach]
+#                                           Gerencia USB e passthrough para a VM macOS
 #   reims-os-ctl autostart-vm <ID>|off      Define a VM macOS que abre direto no boot
 #   reims-os-ctl poweroff-on-exit on|off    Desliga o PC quando a VM autostart encerrar
 #   reims-os-ctl display x11|wayland        Troca o servidor grafico do proximo boot
@@ -105,6 +105,11 @@ cmd_status() {
   fi
   if [[ -x /opt/reims-vgpu/build/qemu-install/bin/qemu-system-x86_64 ]]; then
     echo "Reims vGPU: instalado em /opt/reims-vgpu"
+    if /opt/reims-vgpu/build/qemu-install/bin/qemu-system-x86_64 -device help 2>/dev/null | grep -q 'name "usb-host"'; then
+      echo "QEMU USB  : usb-host ativo (passthrough OK)"
+    else
+      echo "QEMU USB  : usb-host AUSENTE (rode: osx-reims rebuild-reims apos instalar libusb-1.0-0-dev)"
+    fi
   else
     echo "Reims vGPU: ainda nao compilado (execute: osx-reims setup)"
   fi
@@ -207,8 +212,59 @@ cmd_usb() {
         echo "lsusb nao instalado (instale usbutils)."
       fi
       echo
-      echo "=== Armazenamento USB / removivel ==="
+      echo "=== Armazenamento USB / removivel (host) ==="
       lsblk -o NAME,TRAN,RM,SIZE,FSTYPE,LABEL,MOUNTPOINTS 2>/dev/null | awk 'NR==1 || $2=="usb" || $3=="1"' || true
+      if [[ -d /run/osx-reims-os/usb-attached ]]; then
+        echo
+        echo "=== USB anexados automaticamente na VM macOS ==="
+        for f in /run/osx-reims-os/usb-attached/*; do
+          [[ -e "$f" ]] && printf '%s -> %s\n' "$(basename "$f")" "$(cat "$f" 2>/dev/null || true)"
+        done
+      fi
+      ;;
+    status)
+      local auto_pt="1" auto_hid="0" qbin="/opt/reims-vgpu/build/qemu-install/bin/qemu-system-x86_64"
+      if [[ -r "$CONF" ]]; then
+        # shellcheck disable=SC1090
+        . "$CONF"
+        auto_pt="${AUTO_USB_PASSTHROUGH:-1}"
+        auto_hid="${AUTO_USB_PASSTHROUGH_HID:-0}"
+      fi
+      echo "Passthrough automatico VM : $([[ "$auto_pt" == "1" ]] && echo 'ATIVADO' || echo 'desativado')"
+      echo "Passar teclado/mouse (HID): $([[ "$auto_hid" == "1" ]] && echo 'ATIVADO' || echo 'desativado (seguro)')"
+      if [[ -x "$qbin" ]] && "$qbin" -device help 2>/dev/null | grep -q 'name "usb-host"'; then
+        echo "Suporte QEMU (usb-host)   : SIM"
+      else
+        echo "Suporte QEMU (usb-host)   : NAO (instale libusb-1.0-0-dev e rode osx-reims rebuild-reims)"
+      fi
+      echo "Socket QMP ativo          : $(find_qmp_socket || true)"
+      echo "Lista de exclusao         : /etc/osx-reims-os/usb-ignore.list"
+      ;;
+    auto)
+      case "$arg" in
+        on|1|yes|true)
+          conf_set AUTO_USB_PASSTHROUGH "1"
+          echo "Passthrough USB automatico para a VM macOS: ATIVADO."
+          ;;
+        off|0|no|false)
+          conf_set AUTO_USB_PASSTHROUGH "0"
+          echo "Passthrough USB automatico desativado (USB sera montado no host)."
+          ;;
+        *) die "Uso: sudo reims-os-ctl usb auto on|off" ;;
+      esac
+      ;;
+    hid)
+      case "$arg" in
+        on|1|yes|true)
+          conf_set AUTO_USB_PASSTHROUGH_HID "1"
+          echo "AVISO: novos teclados/mouses USB plugados serao passados para a VM macOS."
+          ;;
+        off|0|no|false)
+          conf_set AUTO_USB_PASSTHROUGH_HID "0"
+          echo "Teclados/mouses (HID) mantidos no host (recomendado)."
+          ;;
+        *) die "Uso: sudo reims-os-ctl usb hid on|off" ;;
+      esac
       ;;
     mount)
       [[ -n "$arg" ]] || die "Uso: reims-os-ctl usb mount /dev/sdX1"
@@ -288,7 +344,7 @@ PY
       echo "Dispositivo USB ${vid}:${pid} desconectado da VM."
       ;;
     *)
-      die "Uso: reims-os-ctl usb [list | mount /dev/sdX1 | eject /dev/sdX1 | attach VID:PID | detach VID:PID]"
+      die "Uso: reims-os-ctl usb [list | status | auto on|off | hid on|off | mount /dev/sdX1 | eject /dev/sdX1 | attach VID:PID | detach VID:PID]"
       ;;
   esac
 }

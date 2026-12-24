@@ -26,10 +26,12 @@ Integra o **OSX-REIMS** diretamente ao **Ubuntu Server 26.04 LTS (`amd64`)** par
   - Operador pode reiniciar/desligar o host sem senha de root (via Polkit).
   - `pipewire`, `pipewire-pulse` e `wireplumber` sobem automaticamente na sessão.
   - `sudoers` restrito apenas para `/usr/lib/osx-reims/osx-reims-net` (suporte nativo a `systemd-networkd` para bridge).
-- **Detecção e montagem automática de USB (`udev` + `udisks2` + `reims-usb-handler`):**
-  - Qualquer pendrive, HD externo ou cartão SD (FAT32, exFAT, NTFS, ext4, HFS+) é **montado automaticamente** em `/media/<usuario>/<nome>` com notificação na tela.
-  - Periféricos USB (teclados, mouses, headsets, webcams, controles, adaptadores de rede/Wi-Fi USB, seriais, celulares MTP/ADB) são reconhecidos na hora e recebem permissão no grupo `plugdev` (e `dialout` para seriais).
-  - Suporte a listar, montar, ejetar e tentar anexar dispositivos USB ao vivo na VM macOS via QMP (`reims-os-ctl usb`).
+- **Detecção automática e passthrough USB para dentro da VM macOS (`udev` + `udisks2` + `libusb` + QMP):**
+  - Instala **`libusb-1.0-0-dev`** antes do `osx-reims setup`, permitindo que o QEMU do Reims vGPU seja compilado com **`usb-host`**.
+  - **Com a VM macOS ligada:** qualquer pendrive, HD externo, cartão SD ou periférico USB novo conectado é **entregue automaticamente para dentro do macOS** via QMP (`xhci.0`) — **sem** montar no Linux ao mesmo tempo (evita corromper arquivos) e **ignorando** hubs, a placa de rede da internet do host e teclados/mouses (para você não perder controle). Ao remover o cabo, é desconectado da VM automaticamente.
+  - **Com a VM desligada (ex.: primeiro boot):** pendrives/HDs externos (FAT32, exFAT, NTFS, ext4, HFS+) são montados automaticamente no Linux host em `/media/<usuario>/<nome>`.
+  - Exceções por `VID:PID` podem ser adicionadas em `/etc/osx-reims-os/usb-ignore.list`.
+  - *(Se você já tinha compilado o Reims vGPU antes desta atualização, rode `osx-reims rebuild-reims` para ativar o `usb-host` no QEMU.)*
 - **Console de manutenção fora da UI:** `Ctrl+Alt+F2` (`tty2`) ou SSH (pode ser desativado com `--lock-tty`).
 
 ---
@@ -134,7 +136,7 @@ O instalador pergunta **apenas qual disco formatar** (`interactive-sections: [st
 | Comando | Função |
 | --- | --- |
 | `reims-os-ctl status` | Mostra base, kernel, serviços integrados, Plymouth, KVM, Vulkan, rede, bridge e OSX-REIMS. |
-| `reims-os-ctl usb [list\|mount\|eject\|attach\|detach]` | Lista todos os USB, monta/ejeta pendrives com segurança e tenta passthrough ao vivo via QMP (`VID:PID`). |
+| `reims-os-ctl usb [list\|status\|auto\|hid\|mount\|eject\|attach\|detach]` | Lista USBs, checa `usb-host` no QEMU, liga/desliga passthrough automático para a VM e monta/ejeta no host. |
 | `sudo reims-os-ctl autostart-vm <ID>\|off` | Define qual VM macOS abre direto ao ligar o PC (ou volta ao console `osx-reims`). |
 | `sudo reims-os-ctl poweroff-on-exit on\|off` | Liga/desliga o desligamento automático do PC quando a VM autostart encerra. |
 | `sudo reims-os-ctl display x11\|wayland` | Alterna o servidor gráfico do próximo boot. |

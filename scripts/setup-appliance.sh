@@ -25,6 +25,7 @@
 #   --autostart-vm ID       Abre direto a VM macOS <ID> ao ligar o PC
 #   --poweroff-on-vm-exit   Desliga o PC quando a VM autostart for desligada
 #   --nested-virt           Ativa virtualizacao aninhada (nested=1) no KVM
+#   --no-usb-passthrough    Desativa passthrough USB automatico para a VM macOS
 #   --lock-tty              Desativa o console administrativo no tty2
 #   --no-plymouth           Nao instala/ativa o tema de boot Plymouth
 #   --no-grub-branding      Nao altera /etc/default/grub.d
@@ -44,6 +45,7 @@ DISPLAY_MODE="x11"
 GPU_MODE="auto"
 AUTOSTART_VM_ID=""
 POWEROFF_ON_VM_EXIT=0
+AUTO_USB_PASSTHROUGH=1
 NESTED_VIRT=0
 LOCK_TTY=0
 USE_PLYMOUTH=1
@@ -59,7 +61,7 @@ warn() { printf 'AVISO: %s\n' "$*" >&2; }
 die()  { printf 'ERRO: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '3,36p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,37p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -75,6 +77,7 @@ while [[ $# -gt 0 ]]; do
     --autostart-vm) shift; AUTOSTART_VM_ID="${1:-}"; shift ;;
     --autostart-vm=*) AUTOSTART_VM_ID="${1#--autostart-vm=}"; shift ;;
     --poweroff-on-vm-exit) POWEROFF_ON_VM_EXIT=1; shift ;;
+    --no-usb-passthrough) AUTO_USB_PASSTHROUGH=0; shift ;;
     --nested-virt) NESTED_VIRT=1; shift ;;
     --lock-tty) LOCK_TTY=1; shift ;;
     --no-plymouth) USE_PLYMOUTH=0; shift ;;
@@ -193,6 +196,8 @@ COMMON_PKGS=(
   # Deteccao e montagem automatica de pendrives, HDs externos e perifericos USB
   udisks2 usbutils dosfstools exfatprogs ntfs-3g e2fsprogs
   usb-modeswitch libmtp-runtime
+  # libusb para o QEMU do Reims vGPU compilar com suporte a passthrough (usb-host)
+  libusb-1.0-0 libusb-1.0-0-dev
 )
 
 if [[ $USE_PLYMOUTH -eq 1 ]]; then
@@ -382,8 +387,19 @@ APPLIANCE_USER="${APPLIANCE_USER}"
 DISPLAY_MODE="${DISPLAY_MODE}"
 AUTOSTART_VM_ID="${AUTOSTART_VM_ID}"
 POWEROFF_ON_VM_EXIT=${POWEROFF_ON_VM_EXIT}
+AUTO_USB_PASSTHROUGH=${AUTO_USB_PASSTHROUGH}
+AUTO_USB_PASSTHROUGH_HID=0
 EOF
 chmod 0644 /etc/osx-reims-os/appliance.conf
+
+if [[ ! -f /etc/osx-reims-os/usb-ignore.list ]]; then
+  cat > /etc/osx-reims-os/usb-ignore.list <<'EOF'
+# Lista de dispositivos USB que NUNCA devem ser passados automaticamente para a VM macOS.
+# Um VID:PID por linha (descubra com: lsusb). Exemplo:
+# 0bda:8812  # Adaptador Wi-Fi USB do host
+EOF
+  chmod 0644 /etc/osx-reims-os/usb-ignore.list
+fi
 
 install -m 0755 "$SCRIPT_DIR/reims-os-ctl" /usr/local/bin/reims-os-ctl
 install -m 0755 "$SCRIPT_DIR/reims-display-launch" /usr/local/bin/reims-display-launch

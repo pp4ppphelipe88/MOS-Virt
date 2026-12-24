@@ -2,13 +2,25 @@
 #
 # reims-usb-handler
 #
-# Chamado pelo udev / systemd para:
-#   - montar automaticamente pendrives, HDs externos e cartoes SD USB
-#   - enviar notificacao discreta na sessao grafica ao conectar/remover USB
+# Gerencia hotplug USB no MOS-Virt (OSX-REIMS OS):
+#   - Quando ha uma VM macOS rodando com QMP + usb-host e AUTO_USB_PASSTHROUGH=1:
+#       entrega o dispositivo USB direto para DENTRO da VM macOS (xhci.0),
+#       evitando dupla montagem no Linux (protege pendrives contra corrupcao)
+#       e ignorando hubs, teclado/mouse (salvo AUTO_USB_PASSTHROUGH_HID=1),
+#       interface de internet padrao do host e IDs em usb-ignore.list.
+#   - Quando NAO ha VM rodando (ou passthrough desligado):
+#       monta automaticamente pendrives/HDs externos/SD no Linux host em
+#       /media/<usuario>/<label> e envia notificacao na sessao grafica.
 set -uo pipefail
 
 CONF="/etc/osx-reims-os/appliance.conf"
+IGNORE_LIST="/etc/osx-reims-os/usb-ignore.list"
+STATE_DIR="/run/osx-reims-os/usb-attached"
+QEMU_BIN="/opt/reims-vgpu/build/qemu-install/bin/qemu-system-x86_64"
+
 APPLIANCE_USER="reims"
+AUTO_USB_PASSTHROUGH=1
+AUTO_USB_PASSTHROUGH_HID=0
 [[ -r "$CONF" ]] && . "$CONF" || true
 
 send_notify() {
@@ -17,16 +29,286 @@ send_notify() {
   uid="$(id -u "$APPLIANCE_USER" 2>/dev/null || true)"
   [[ -n "$uid" ]] || return 0
   runtime_dir="/run/user/${uid}"
-  [[ -d "$runtime_dir" ]] || return 0
+  [[ -d "$runtime_dir" && -S "${runtime_dir}/bus" ]] || return 0
+  runuser -u "$APPLIANCE_USER" -- env \
+    XDG_RUNTIME_DIR="$runtime_dir" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=${runtime_dir}/bus" \
+    DISPLAY=":0" \
+    notify-send -a "MOS-Virt USB" -t 4000 "$title" "$body" >/dev/null 2>&1 || true
+}
 
-  # So envia se houver sessao grafica ativa (dunst/mako no DBUS do operador)
-  if [[ -S "${runtime_dir}/bus" ]]; then
-    runuser -u "$APPLIANCE_USER" -- env \
-      XDG_RUNTIME_DIR="$runtime_dir" \
-      DBUS_SESSION_BUS_ADDRESS="unix:path=${runtime_dir}/bus" \
-      DISPLAY=":0" \
-      notify-send -a "MOS-Virt USB" -t 4000 "$title" "$body" >/dev/null 2>&1 || true
+format_vidpid() {
+  local raw="${1:-}" vid pid
+  if [[ "$raw" =~ ^([0-9a-fA-F]+)/([0-9a-fA-F]+) ]]; then
+    printf -v vid '%04x' "0x${BASH_REMATCH[1]}"
+    printf -v pid '%04x' "0x${BASH_REMATCH[2]}"
+    printf '%s:%s' "$vid" "$pid"
   fi
+}
+
+usb_label() {
+  local vidpid="$1" label=""
+  if [[ -n "$vidpid" ]] && command -v lsusb >/dev/null 2>&1; then
+    label="$(lsusb -d "$vidpid" 2>/dev/null | head -n1 | sed 's/^.*ID [0-9a-fA-F:]*[[:space:]]*//' || true)"
+  fi
+  if [[ -z "$label" ]]; then
+    [[ -n "$vidpid" ]] && label="Dispositivo USB (${vidpid})" || label="Dispositivo USB"
+  fi
+  printf '%s' "$label"
+}
+
+find_qmp_socket() {
+  pgrep -x qemu-system-x86_64 >/dev/null 2>&1 || return 0
+  find /opt /home /run -maxdepth 7 \( -name 'qmp.sock' -o -name 'qmp-*.sock' \) -type s 2>/dev/null \
+    | sort -u | head -n1 || true
+}
+
+qemu_has_usb_host() {
+  [[ -x "$QEMU_BIN" ]] || return 1
+  "$QEMU_BIN" -device help 2>/dev/null | grep -q 'name "usb-host"'
+}
+
+is_ignored_vidpid() {
+  local vidpid="${1,,}" line
+  [[ -n "$vidpid" && -r "$IGNORE_LIST" ]] || return 1
+  while IFS= read -r line; do
+    line="${line%%#*}"
+    line="$(printf '%s' "$line" | xargs 2>/dev/null || true)"
+    [[ -z "$line" ]] && continue
+    [[ "${line,,}" == "$vidpid" ]] && return 0
+  done < "$IGNORE_LIST"
+  return 1
+}
+
+is_default_net_usb() {
+  local sysdir="$1" default_dev net_name
+  default_dev="$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}' || true)"
+  [[ -n "$default_dev" ]] || return 1
+  while IFS= read -r net_name; do
+    [[ "$net_name" == "$default_dev" ]] && return 0
+  done < <(find "$sysdir" -maxdepth 4 -type d -path '*/net/*' -printf '%f\n' 2>/dev/null || true)
+  return 1
+}
+
+should_skip_passthrough() {
+  local sysdir="$1" vidpid="$2"
+  local dev_class="" if_class="" has_hub=0 has_hid=0 has_other=0
+
+  # Nunca passa root hub
+  [[ "$vidpid" == 1d6b:* ]] && return 0
+  # Lista de exclusao do usuario
+  is_ignored_vidpid "$vidpid" && { logger -t mos-virt-usb "Ignorado (usb-ignore.list): ${vidpid}"; return 0; }
+  # Nunca derruba o adaptador USB que fornece a rota padrao de internet do host
+  is_default_net_usb "$sysdir" && { logger -t mos-virt-usb "Ignorado (interface de internet do host): ${vidpid}"; return 0; }
+
+  [[ -r "${sysdir}/bDeviceClass" ]] && dev_class="$(cat "${sysdir}/bDeviceClass" 2>/dev/null || true)"
+  [[ "$dev_class" == "09" ]] && return 0
+
+  while IFS= read -r if_class; do
+    case "$if_class" in
+      09) has_hub=1 ;;
+      03) has_hid=1 ;;
+      "") ;;
+      *)  has_other=1 ;;
+    esac
+  done < <(cat "${sysdir}"/*:*/bInterfaceClass 2>/dev/null || true)
+
+  # Nunca passa hubs USB inteiros para dentro da VM
+  (( has_hub == 1 )) && return 0
+  # Por seguranca, nao rouba teclados/mouses puros do host salvo opt-in
+  if (( has_hid == 1 && has_other == 0 )) && [[ "${AUTO_USB_PASSTHROUGH_HID}" != "1" ]]; then
+    logger -t mos-virt-usb "Ignorado (HID/teclado/mouse do host; ative com 'reims-os-ctl usb hid on'): ${vidpid}"
+    return 0
+  fi
+
+  return 1
+}
+
+unmount_child_blocks() {
+  local sysdir="$1" part dev
+  # Desmonta eventuais particoes ja montadas no Linux antes de entregar ao macOS
+  while IFS= read -r part; do
+    [[ -n "$part" ]] || continue
+    dev="/dev/${part}"
+    [[ -b "$dev" ]] || continue
+    if findmnt -rn -S "$dev" >/dev/null 2>&1; then
+      if command -v udisksctl >/dev/null 2>&1; then
+        udisksctl unmount -b "$dev" --no-user-interaction >/dev/null 2>&1 || umount "$dev" 2>/dev/null || return 1
+      else
+        umount "$dev" 2>/dev/null || return 1
+      fi
+    fi
+  done < <(find "$sysdir" -maxdepth 6 -type d -path '*/block/*' -printf '%f\n' 2>/dev/null | sort -u || true)
+  return 0
+}
+
+qmp_usb_attach() {
+  local sock="$1" vid="$2" pid="$3" dev_id="$4"
+  python3 - "$sock" "$vid" "$pid" "$dev_id" <<'PY' 2>&1
+import json, socket, sys
+sock_path, vid, pid, dev_id = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(5.0)
+try:
+    s.connect(sock_path)
+    s.recv(4096)
+    s.sendall(json.dumps({"execute": "qmp_capabilities"}).encode() + b"\n")
+    s.recv(4096)
+    cmd = {
+        "execute": "device_add",
+        "arguments": {
+            "driver": "usb-host",
+            "id": dev_id,
+            "bus": "xhci.0",
+            "vendorid": int(vid, 16),
+            "productid": int(pid, 16),
+        },
+    }
+    s.sendall(json.dumps(cmd).encode() + b"\n")
+    resp = s.recv(4096).decode(errors="replace").strip()
+    if '"error"' in resp:
+        print(resp)
+        sys.exit(1)
+    print(resp)
+finally:
+    s.close()
+PY
+}
+
+qmp_usb_detach() {
+  local sock="$1" dev_id="$2"
+  python3 - "$sock" "$dev_id" <<'PY' >/dev/null 2>&1 || true
+import json, socket, sys
+sock_path, dev_id = sys.argv[1], sys.argv[2]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(4.0)
+try:
+    s.connect(sock_path)
+    s.recv(4096)
+    s.sendall(json.dumps({"execute": "qmp_capabilities"}).encode() + b"\n")
+    s.recv(4096)
+    s.sendall(json.dumps({"execute": "device_del", "arguments": {"id": dev_id}}).encode() + b"\n")
+    s.recv(4096)
+finally:
+    s.close()
+PY
+}
+
+cmd_auto_add() {
+  local raw="${1:-}" devpath="${2:-}"
+  local vidpid vid pid dev_id sysdir label sock
+
+  vidpid="$(format_vidpid "$raw")"
+  [[ -n "$vidpid" ]] || exit 0
+  vid="${vidpid%%:*}"
+  pid="${vidpid##*:}"
+  dev_id="usb_${vid}_${pid}"
+  sysdir="/sys${devpath}"
+  label="$(usb_label "$vidpid")"
+
+  # Limpa marcadores antigos se nenhuma VM estiver rodando
+  sock="$(find_qmp_socket)"
+  if [[ -z "$sock" ]]; then
+    rm -rf "$STATE_DIR" 2>/dev/null || true
+    logger -t mos-virt-usb "USB conectado no host: ${label} (${vidpid})"
+    send_notify "USB conectado" "$label"
+    exit 0
+  fi
+
+  # Se passthrough automatico estiver desligado ou QEMU sem usb-host, apenas notifica
+  if [[ "${AUTO_USB_PASSTHROUGH}" != "1" ]]; then
+    logger -t mos-virt-usb "USB conectado no host (passthrough auto desligado): ${label} (${vidpid})"
+    send_notify "USB conectado" "$label"
+    exit 0
+  fi
+
+  if ! qemu_has_usb_host; then
+    logger -t mos-virt-usb "QEMU sem suporte usb-host (instale libusb-1.0-0-dev e rode osx-reims rebuild-reims)"
+    send_notify "USB conectado (host)" "${label} — QEMU sem usb-host"
+    exit 0
+  fi
+
+  # Aguarda um instante para as interfaces USB/rede aparecerem no sysfs
+  sleep 1
+
+  if [[ -d "$sysdir" ]] && should_skip_passthrough "$sysdir" "$vidpid"; then
+    send_notify "USB conectado (host)" "$label"
+    exit 0
+  fi
+
+  # Evita dupla anexacao do mesmo dispositivo
+  mkdir -p "$STATE_DIR"
+  if [[ -f "${STATE_DIR}/${dev_id}" ]]; then
+    exit 0
+  fi
+
+  # Garante que nao esta montado no Linux antes de entregar ao macOS
+  if [[ -d "$sysdir" ]] && ! unmount_child_blocks "$sysdir"; then
+    logger -t mos-virt-usb "Nao foi possivel desmontar ${vidpid} no host; abortando passthrough para evitar corrupcao"
+    send_notify "USB em uso no host" "$label"
+    exit 0
+  fi
+
+  local err=""
+  if err="$(qmp_usb_attach "$sock" "$vid" "$pid" "$dev_id")"; then
+    printf '%s\n' "$label" > "${STATE_DIR}/${dev_id}"
+    logger -t mos-virt-usb "USB entregue a VM macOS: ${label} (${vidpid})"
+    send_notify "USB conectado na VM macOS" "$label"
+  else
+    logger -t mos-virt-usb "Falha ao anexar ${vidpid} na VM: ${err}"
+    send_notify "USB conectado (host)" "$label"
+  fi
+}
+
+cmd_auto_remove() {
+  local raw="${1:-}" vidpid vid pid dev_id sock label=""
+  vidpid="$(format_vidpid "$raw")"
+  [[ -n "$vidpid" ]] || exit 0
+  vid="${vidpid%%:*}"
+  pid="${vidpid##*:}"
+  dev_id="usb_${vid}_${pid}"
+
+  if [[ -f "${STATE_DIR}/${dev_id}" ]]; then
+    label="$(cat "${STATE_DIR}/${dev_id}" 2>/dev/null || true)"
+    rm -f "${STATE_DIR}/${dev_id}"
+    sock="$(find_qmp_socket)"
+    if [[ -n "$sock" ]]; then
+      qmp_usb_detach "$sock" "$dev_id"
+      logger -t mos-virt-usb "USB removido da VM macOS: ${label:-$vidpid}"
+      send_notify "USB removido da VM macOS" "${label:-$vidpid}"
+      exit 0
+    fi
+  fi
+
+  logger -t mos-virt-usb "USB removido do host: ${vidpid}"
+  send_notify "USB removido" "Dispositivo USB (${vidpid})"
+}
+
+should_defer_host_mount() {
+  local devname="$1" sys_block real_sys usb_dir vid pid vidpid
+  [[ "${AUTO_USB_PASSTHROUGH}" == "1" ]] || return 1
+  [[ -n "$(find_qmp_socket)" ]] || return 1
+  qemu_has_usb_host || return 1
+
+  # Descobre o VID:PID do dispositivo USB pai deste bloco
+  sys_block="/sys/class/block/${devname}"
+  [[ -e "$sys_block" ]] || return 1
+  real_sys="$(readlink -f -- "$sys_block" 2>/dev/null || true)"
+  usb_dir="$real_sys"
+  while [[ "$usb_dir" != "/" && "$usb_dir" != "/sys" && -n "$usb_dir" ]]; do
+    if [[ -r "${usb_dir}/idVendor" && -r "${usb_dir}/idProduct" ]]; then
+      vid="$(cat "${usb_dir}/idVendor" 2>/dev/null || true)"
+      pid="$(cat "${usb_dir}/idProduct" 2>/dev/null || true)"
+      vidpid="${vid,,}:${pid,,}"
+      if is_ignored_vidpid "$vidpid"; then
+        return 1
+      fi
+      # Este pendrive/HD externo deve ir para a VM macOS, nao montar no Linux
+      return 0
+    fi
+    usb_dir="$(dirname "$usb_dir")"
+  done
+  return 1
 }
 
 cmd_mount() {
@@ -34,12 +316,17 @@ cmd_mount() {
   local dev="/dev/${devname}"
   [[ -n "$devname" && -b "$dev" ]] || exit 0
 
-  # Ignora se ja estiver montado
+  # Se ja estiver montado, nada a fazer
   if findmnt -rn -S "$dev" >/dev/null 2>&1; then
     exit 0
   fi
 
-  # Aguarda rapidamente o udisks2 indexar o dispositivo
+  # Evita corromper pendrive montando no Linux enquanto ele esta indo para a VM macOS
+  if should_defer_host_mount "$devname"; then
+    logger -t mos-virt-usb "Montagem no host ignorada para ${dev} (reservado para passthrough na VM macOS)"
+    exit 0
+  fi
+
   local mountpoint=""
   if command -v udisksctl >/dev/null 2>&1; then
     local out="" i
@@ -49,7 +336,6 @@ cmd_mount() {
         mountpoint="${mountpoint%.}"
         break
       fi
-      # Se ja montado por outra chamada, encerra limpo
       if findmnt -rn -S "$dev" >/dev/null 2>&1; then
         exit 0
       fi
@@ -57,7 +343,6 @@ cmd_mount() {
     done
   fi
 
-  # Fallback via mount tradicional caso udisks2 nao esteja disponivel
   if [[ -z "$mountpoint" ]] && ! findmnt -rn -S "$dev" >/dev/null 2>&1; then
     local label safe_label
     label="$(blkid -s LABEL -o value "$dev" 2>/dev/null || true)"
@@ -79,45 +364,16 @@ cmd_mount() {
   fi
 
   if [[ -n "$mountpoint" ]]; then
-    logger -t mos-virt-usb "Dispositivo USB montado: ${dev} -> ${mountpoint}"
-    send_notify "Armazenamento USB conectado" "${dev} montado em ${mountpoint}"
+    logger -t mos-virt-usb "Dispositivo USB montado no host: ${dev} -> ${mountpoint}"
+    send_notify "Armazenamento USB conectado (host)" "${dev} montado em ${mountpoint}"
   else
     logger -t mos-virt-usb "Nao foi possivel montar automaticamente ${dev}"
   fi
 }
 
-format_vidpid() {
-  # Converte PRODUCT (ex.: "781/5581/100") para "0781:5581"
-  local raw="${1:-}" vid pid
-  if [[ "$raw" =~ ^([0-9a-fA-F]+)/([0-9a-fA-F]+) ]]; then
-    printf -v vid '%04x' "0x${BASH_REMATCH[1]}"
-    printf -v pid '%04x' "0x${BASH_REMATCH[2]}"
-    printf '%s:%s' "$vid" "$pid"
-  fi
-}
-
-cmd_notify() {
-  local action="$1" raw="${2:-}" vidpid="" label=""
-  vidpid="$(format_vidpid "$raw")"
-  if [[ -n "$vidpid" && "$action" == "add" ]] && command -v lsusb >/dev/null 2>&1; then
-    label="$(lsusb -d "$vidpid" 2>/dev/null | head -n1 | sed 's/^.*ID [0-9a-fA-F:]*[[:space:]]*//' || true)"
-  fi
-  if [[ -z "$label" ]]; then
-    [[ -n "$vidpid" ]] && label="Dispositivo USB (${vidpid})" || label="Dispositivo USB"
-  fi
-
-  if [[ "$action" == "add" ]]; then
-    logger -t mos-virt-usb "USB conectado: ${label} (${vidpid:-?})"
-    send_notify "USB conectado" "$label"
-  else
-    logger -t mos-virt-usb "USB removido: ${label} (${vidpid:-?})"
-    send_notify "USB removido" "$label"
-  fi
-}
-
 case "${1:-}" in
-  mount)         shift; cmd_mount "${1:-}" ;;
-  notify-add)    shift; cmd_notify add "$@" ;;
-  notify-remove) shift; cmd_notify remove "$@" ;;
+  mount)       shift; cmd_mount "${1:-}" ;;
+  auto-add)    shift; cmd_auto_add "${1:-}" "${2:-}" ;;
+  auto-remove) shift; cmd_auto_remove "${1:-}" ;;
   *) exit 0 ;;
 esac
