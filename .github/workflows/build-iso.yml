@@ -104,10 +104,20 @@ jobs:
             bash -n "$f"
           done
 
-      - name: Validar XML e YAML
+      - name: Validar XML, YAML e schema basico do autoinstall
         run: |
           xmllint --noout config/openbox/rc.xml
-          python3 -c "import yaml; yaml.safe_load(open('autoinstall/user-data.template', encoding='utf-8'))"
+          python3 - <<'PY'
+          import yaml
+          data = yaml.safe_load(open('autoinstall/user-data.template', encoding='utf-8'))
+          ai = data['autoinstall']
+          assert ai.get('version') == 1, 'autoinstall.version deve ser 1'
+          if 'updates' in ai:
+              assert ai['updates'] in ('security', 'all'), f"updates invalido: {ai['updates']!r}"
+          if 'apt' in ai and 'fallback' in ai['apt']:
+              assert ai['apt']['fallback'] in ('abort', 'offline-install'), f"apt.fallback invalido: {ai['apt']['fallback']!r}"
+          print('autoinstall schema basico: OK')
+          PY
 
       - name: Analise estatica (shellcheck, avisos nao bloqueantes)
         run: |

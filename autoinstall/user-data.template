@@ -14,7 +14,7 @@ autoinstall:
   apt:
     geoip: false
     fallback: offline-install
-  updates: none
+  updates: security
   interactive-sections:
     # Mantem a escolha do disco interativa por seguranca (evita formatar o SSD errado)
     - storage
