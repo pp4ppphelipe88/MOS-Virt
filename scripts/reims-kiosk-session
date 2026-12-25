@@ -68,12 +68,13 @@ wait_for_deb() {
   Opcao B: Envie o arquivo por SSH/SCP e instale via:
            sudo reims-os-ctl install-deb ./osx-reims_<versao>_amd64.deb
 
-  [Enter] Procurar .deb   |   [R] Reiniciar   |   [P] Desligar
+  [Enter] Procurar .deb   |   [W] Wi-Fi   |   [R] Reiniciar   |   [P] Desligar
 
 EOF
     read -r -n 1 key
     echo
     case "${key:-}" in
+      w|W) /usr/local/bin/reims-os-ctl wifi || true ;;
       r|R) systemctl reboot; exit 0 ;;
       p|P) systemctl poweroff; exit 0 ;;
       *)
@@ -112,10 +113,11 @@ EOF
     fi
     echo
     echo "A preparacao nao foi concluida (codigo $rc)."
-    echo "  [Enter] Tentar novamente   |   [R] Reiniciar   |   [P] Desligar"
+    echo "  [Enter] Tentar novamente   |   [W] Wi-Fi   |   [R] Reiniciar   |   [P] Desligar"
     read -r -n 1 key
     echo
     case "${key:-}" in
+      w|W) /usr/local/bin/reims-os-ctl wifi || true ;;
       r|R) systemctl reboot; exit 0 ;;
       p|P) systemctl poweroff; exit 0 ;;
       *) ;;
@@ -160,12 +162,13 @@ while true; do
                          OSX-REIMS OS
 ========================================================================
 
-  [Enter] Abrir OSX-REIMS   |   [R] Reiniciar   |   [P] Desligar
+  [Enter] Abrir OSX-REIMS   |   [W] Wi-Fi   |   [R] Reiniciar   |   [P] Desligar
 
 EOF
   read -r -n 1 key
   echo
   case "${key:-}" in
+    w|W) /usr/local/bin/reims-os-ctl wifi || true ;;
     r|R) systemctl reboot; exit 0 ;;
     p|P) systemctl poweroff; exit 0 ;;
     *) ;;

@@ -60,6 +60,11 @@ on:
         required: false
         type: boolean
         default: false
+      wifi_ssid:
+        description: "Nome da rede Wi-Fi para conectar no primeiro boot (senha via secret WIFI_PASSWORD)"
+        required: false
+        type: string
+        default: ""
 
 jobs:
   validate:
@@ -140,6 +145,8 @@ jobs:
       - name: Construir ISO bootavel
         env:
           APPLIANCE_PASSWORD: ${{ secrets.APPLIANCE_PASSWORD }}
+          WIFI_PASSWORD: ${{ secrets.WIFI_PASSWORD }}
+          IN_WIFI_SSID: ${{ inputs.wifi_ssid }}
           IN_USER: ${{ inputs.username }}
           IN_HOST: ${{ inputs.hostname }}
           IN_DISPLAY: ${{ inputs.display_mode }}
@@ -168,6 +175,7 @@ jobs:
             --gpu "${IN_GPU:-auto}"
           )
           [[ -n "${IN_AUTOSTART:-}" ]] && ARGS+=(--autostart-vm "$IN_AUTOSTART")
+          [[ -n "${IN_WIFI_SSID:-}" ]] && ARGS+=(--wifi-ssid "$IN_WIFI_SSID")
           [[ "${IN_POWEROFF:-false}" == "true" ]] && ARGS+=(--poweroff-on-vm-exit)
           [[ "${IN_NESTED:-false}" == "true" ]] && ARGS+=(--nested-virt)
           [[ "${IN_LOCK_TTY:-false}" == "true" ]] && ARGS+=(--lock-tty)

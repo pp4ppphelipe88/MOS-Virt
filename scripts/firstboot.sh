@@ -3,14 +3,15 @@
 # firstboot.sh
 #
 # Executado uma unica vez pelo reims-firstboot.service apos a instalacao pela ISO.
-# Aguarda rede (se necessario), roda o setup-appliance.sh e reinicia direto no
-# MOS-Virt / OSX-REIMS OS.
+# Se houver /opt/osx-reims-os/wifi.conf, conecta no Wi-Fi via netplan antes de
+# rodar o setup-appliance.sh (que instala NetworkManager/nmtui e o resto do SO).
 set -uo pipefail
 
 LOG="/var/log/osx-reims-os-firstboot.log"
 exec > >(tee -a "$LOG") 2>&1
 
 CONF="/opt/osx-reims-os/install.conf"
+WIFI_CONF="/opt/osx-reims-os/wifi.conf"
 INSTALL_USER="reims"
 SETUP_FLAGS="--display x11 --gpu auto"
 [[ -r "$CONF" ]] && . "$CONF" || true
@@ -20,15 +21,76 @@ echo "  MOS-Virt / OSX-REIMS OS - Configuracao inicial do sistema"
 echo "========================================================================"
 echo
 
-# Aguarda conexao com a internet (o setup precisa baixar pacotes base/drivers)
 has_internet() {
   curl -fsS --max-time 5 https://archive.ubuntu.com/ubuntu/ >/dev/null 2>&1 \
     || getent hosts archive.ubuntu.com >/dev/null 2>&1
 }
 
+find_wifi_iface() {
+  local d
+  for d in /sys/class/net/*; do
+    if [[ -d "${d}/wireless" || -e "${d}/phy80211" ]]; then
+      basename "$d"
+      return 0
+    fi
+  done
+  return 1
+}
+
+apply_preconfigured_wifi() {
+  [[ -r "$WIFI_CONF" ]] || return 0
+  # shellcheck disable=SC1090
+  . "$WIFI_CONF"
+  [[ -n "${WIFI_SSID:-}" ]] || return 0
+
+  command -v rfkill >/dev/null 2>&1 && rfkill unblock wifi >/dev/null 2>&1 || true
+
+  local iface
+  iface="$(find_wifi_iface || true)"
+  if [[ -z "$iface" ]]; then
+    echo "AVISO: Nenhum adaptador Wi-Fi encontrado para conectar em '${WIFI_SSID}'."
+    return 0
+  fi
+
+  echo "Conectando ao Wi-Fi '${WIFI_SSID}' na interface ${iface}..."
+  if command -v netplan >/dev/null 2>&1; then
+    export WF_IFACE="$iface" WF_SSID="$WIFI_SSID" WF_PASS="${WIFI_PASSWORD:-}"
+    python3 - <<'PY'
+import json, os
+iface = os.environ["WF_IFACE"]
+ssid = os.environ["WF_SSID"]
+pw = os.environ.get("WF_PASS", "")
+lines = [
+    "network:",
+    "  version: 2",
+    "  wifis:",
+    f"    {iface}:",
+    "      dhcp4: true",
+    "      access-points:",
+    f"        {json.dumps(ssid)}:",
+]
+if pw:
+    lines.append(f"          password: {json.dumps(pw)}")
+else:
+    lines.append("          {}")
+os.makedirs("/etc/netplan", exist_ok=True)
+out = "/etc/netplan/60-mos-virt-wifi.yaml"
+with open(out, "w", encoding="utf-8") as f:
+    f.write("\n".join(lines) + "\n")
+os.chmod(out, 0o600)
+PY
+    netplan apply >/dev/null 2>&1 || true
+    sleep 8
+  fi
+}
+
+if ! has_internet; then
+  apply_preconfigured_wifi
+fi
+
 if ! has_internet; then
   echo "Aguardando conexao com a internet para concluir a instalacao dos pacotes..."
-  echo "(Conecte um cabo Ethernet, ou pressione Ctrl+Alt+F2 para configurar Wi-Fi.)"
+  echo "(Conecte um cabo Ethernet, ou pressione Ctrl+Alt+F2 para configurar Wi-Fi via netplan.)"
   for ((i = 1; i <= 30; i++)); do
     if has_internet; then
       echo "Conexao detectada!"

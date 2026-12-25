@@ -32,6 +32,10 @@ Integra o **OSX-REIMS** diretamente ao **Ubuntu Server 26.04 LTS (`amd64`)** par
   - **Com a VM desligada (ex.: primeiro boot):** pendrives/HDs externos (FAT32, exFAT, NTFS, ext4, HFS+) são montados automaticamente no Linux host em `/media/<usuario>/<nome>`.
   - Exceções por `VID:PID` podem ser adicionadas em `/etc/osx-reims-os/usb-ignore.list`.
   - *(Se você já tinha compilado o Reims vGPU antes desta atualização, rode `osx-reims rebuild-reims` para ativar o `usb-host` no QEMU.)*
+- **Wi-Fi integrado (`NetworkManager` + `nmtui`):**
+  - Pressione **`W`** nas telas do sistema ou execute `reims-os-ctl wifi` para escolher a rede Wi-Fi e digitar a senha (sem precisar de cabo).
+  - Opcionalmente, na hora de gerar a ISO no GitHub Actions, preencha `wifi_ssid` e crie o secret **`WIFI_PASSWORD`** para o sistema já conectar no Wi-Fi automaticamente no primeiro boot!
+  - *(Na VM macOS, a internet do Wi-Fi funciona normalmente via NAT padrão; apenas o modo Bridge exige cabo.)*
 - **Console de manutenção fora da UI:** `Ctrl+Alt+F2` (`tty2`) ou SSH (pode ser desativado com `--lock-tty`).
 
 ---
@@ -146,6 +150,7 @@ O instalador pergunta **apenas qual disco formatar** (`interactive-sections: [st
 | `sudo reims-os-ctl poweroff-on-exit on\|off` | Liga/desliga o desligamento automático do PC quando a VM autostart encerra. |
 | `sudo reims-os-ctl display x11\|wayland` | Alterna o servidor gráfico do próximo boot. |
 | `reims-os-ctl network-menu` | Exibe interfaces e status da bridge `osxbr0`. |
+| `reims-os-ctl wifi [tui\|list\|connect]` | Abre seletor visual de Wi-Fi (`nmtui`), lista redes ou conecta via `nmcli`. |
 | `sudo reims-os-ctl install-deb <arq.deb>` | Instala ou atualiza seu pacote `.deb` oficial. |
 | `reims-os-ctl graceful-shutdown` | Testa/dispara ACPI `system_powerdown` via QMP nas VMs ativas. |
 | `reims-os-ctl reboot` / `poweroff` | Reinicia ou desliga o host (com shutdown limpo da VM). |

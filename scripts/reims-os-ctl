@@ -10,6 +10,7 @@
 #   reims-os-ctl poweroff-on-exit on|off    Desliga o PC quando a VM autostart encerrar
 #   reims-os-ctl display x11|wayland        Troca o servidor grafico do proximo boot
 #   reims-os-ctl network-menu               Mostra interfaces e status da bridge osxbr0
+#   reims-os-ctl wifi [tui|list|connect]    Conecta/gerencia redes Wi-Fi (nmtui/nmcli)
 #   reims-os-ctl install-deb <arquivo>      Instala/atualiza seu pacote .deb oficial
 #   reims-os-ctl graceful-shutdown          Envia ACPI shutdown via QMP para VMs ativas
 #   reims-os-ctl reboot                     Reinicia o sistema (com shutdown limpo da VM)
@@ -153,7 +154,9 @@ cmd_network_menu() {
   echo "=== Rede do OSX-REIMS OS ==="
   ip -br addr show 2>/dev/null || true
   echo
+  echo "Wi-Fi: reims-os-ctl wifi  (ou: nmtui)"
   if [[ -x /usr/lib/osx-reims/osx-reims-net ]]; then
+    echo
     echo "Estado da bridge (osxbr0):"
     /usr/lib/osx-reims/osx-reims-net status || true
     echo
@@ -162,6 +165,50 @@ cmd_network_menu() {
   else
     echo "osx-reims-net ainda nao esta instalado."
   fi
+}
+
+cmd_wifi() {
+  local sub="${1:-tui}" ssid="${2:-}" pass="${3:-}"
+  if have rfkill; then
+    rfkill unblock wifi >/dev/null 2>&1 || sudo rfkill unblock wifi >/dev/null 2>&1 || true
+  fi
+  if ! have nmcli; then
+    die "NetworkManager nao encontrado. Rode o setup-appliance.sh para instalar network-manager."
+  fi
+
+  case "$sub" in
+    tui|"")
+      if have nmtui-connect; then
+        exec nmtui-connect
+      elif have nmtui; then
+        exec nmtui
+      fi
+      nmcli dev wifi list --rescan yes
+      ;;
+    list)
+      nmcli dev wifi list --rescan yes
+      ;;
+    connect)
+      if [[ -z "$ssid" ]]; then
+        nmcli dev wifi list --rescan yes || true
+        echo
+        read -r -p "Nome da rede Wi-Fi (SSID): " ssid
+      fi
+      [[ -n "$ssid" ]] || die "SSID nao pode ficar vazio."
+      if [[ -z "$pass" ]]; then
+        read -r -s -p "Senha para '${ssid}' (Enter se aberta): " pass
+        echo
+      fi
+      if [[ -n "$pass" ]]; then
+        nmcli dev wifi connect "$ssid" password "$pass"
+      else
+        nmcli dev wifi connect "$ssid"
+      fi
+      ;;
+    *)
+      die "Uso: reims-os-ctl wifi [tui | list | connect <SSID> [SENHA]]"
+      ;;
+  esac
 }
 
 cmd_display() {
@@ -355,13 +402,14 @@ case "${1:-}" in
   autostart-vm)     shift; cmd_autostart_vm "${1:-}" ;;
   poweroff-on-exit) shift; cmd_poweroff_on_exit "${1:-}" ;;
   network-menu)     cmd_network_menu ;;
+  wifi)             shift; cmd_wifi "${1:-tui}" "${2:-}" "${3:-}" ;;
   display)          shift; cmd_display "${1:-}" ;;
   install-deb)      shift; cmd_install_deb "${1:-}" ;;
   graceful-shutdown) exec /usr/local/bin/reims-vm-shutdown ;;
   reboot)           systemctl reboot ;;
   poweroff)         systemctl poweroff ;;
   -h|--help|"")
-    sed -n '3,17p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '3,18p' "$0" | sed 's/^# \{0,1\}//'
     ;;
   *)
     die "Subcomando desconhecido: $1 (use --help)"

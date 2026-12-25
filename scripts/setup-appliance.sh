@@ -192,7 +192,8 @@ COMMON_PKGS=(
   libvulkan1 vulkan-tools mesa-vulkan-drivers
   linux-firmware
   fonts-dejavu-core fonts-liberation
-  wpasupplicant iw
+  # Rede e Wi-Fi interativo (NetworkManager/nmtui e suportado pelo osx-reims-net)
+  network-manager wpasupplicant iw rfkill
   # Deteccao e montagem automatica de pendrives, HDs externos e perifericos USB
   udisks2 usbutils dosfstools exfatprogs ntfs-3g e2fsprogs
   usb-modeswitch libmtp-runtime
@@ -253,6 +254,46 @@ fi
 if command -v locale-gen >/dev/null 2>&1; then
   sed -i 's/^# *pt_BR.UTF-8 UTF-8/pt_BR.UTF-8 UTF-8/' /etc/locale.gen 2>/dev/null || true
   locale-gen pt_BR.UTF-8 >/dev/null 2>&1 || true
+fi
+
+# Ativa NetworkManager para gerenciamento facil de Wi-Fi e Ethernet
+log "Configurando NetworkManager (Wi-Fi + Ethernet)"
+rfkill unblock wifi >/dev/null 2>&1 || true
+mkdir -p /etc/NetworkManager/conf.d
+cat > /etc/NetworkManager/conf.d/10-mos-virt-managed.conf <<'EOF'
+[ifupdown]
+managed=true
+
+[device]
+wifi.scan-rand-mac-address=no
+EOF
+if [[ -d /etc/netplan ]]; then
+  cat > /etc/netplan/01-mos-virt-nm.yaml <<'EOF'
+network:
+  version: 2
+  renderer: NetworkManager
+EOF
+  chmod 0600 /etc/netplan/01-mos-virt-nm.yaml
+fi
+systemctl enable --now NetworkManager.service >/dev/null 2>&1 || true
+netplan apply >/dev/null 2>&1 || true
+
+# Conecta no Wi-Fi pre-configurado pela ISO (se houver /opt/osx-reims-os/wifi.conf)
+if [[ -r /opt/osx-reims-os/wifi.conf ]] && command -v nmcli >/dev/null 2>&1; then
+  # shellcheck disable=SC1091
+  . /opt/osx-reims-os/wifi.conf
+  if [[ -n "${WIFI_SSID:-}" ]]; then
+    info "Aplicando rede Wi-Fi pre-configurada: ${WIFI_SSID}"
+    rm -f /etc/netplan/60-mos-virt-wifi.yaml
+    netplan apply >/dev/null 2>&1 || true
+    if [[ -n "${WIFI_PASSWORD:-}" ]]; then
+      nmcli dev wifi connect "$WIFI_SSID" password "$WIFI_PASSWORD" >/dev/null 2>&1 \
+        && rm -f /opt/osx-reims-os/wifi.conf || true
+    else
+      nmcli dev wifi connect "$WIFI_SSID" >/dev/null 2>&1 \
+        && rm -f /opt/osx-reims-os/wifi.conf || true
+    fi
+  fi
 fi
 
 # --- 5. Driver Vulkan / GPU ---------------------------------------------------

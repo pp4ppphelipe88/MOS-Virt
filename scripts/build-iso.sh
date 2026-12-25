@@ -25,8 +25,10 @@
 #     [--autostart-vm ID] \
 #     [--poweroff-on-vm-exit] \
 #     [--deb /caminho/osx-reims_0.6.0_amd64.deb] \
+#     [--wifi-ssid "NomeDaRede"] \
 #     [--nested-virt] \
 #     [--lock-tty]
+#   (Para senha do Wi-Fi sem expor no CLI, use a env WIFI_PASSWORD.)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,6 +38,8 @@ UBUNTU_ISO=""
 OUTPUT_ISO=""
 APPLIANCE_USER="reims"
 APPLIANCE_PASSWORD="${APPLIANCE_PASSWORD:-}"
+WIFI_SSID="${WIFI_SSID:-}"
+WIFI_PASSWORD="${WIFI_PASSWORD:-}"
 HOSTNAME="osx-reims-os"
 DISPLAY_MODE="x11"
 GPU_MODE="auto"
@@ -49,7 +53,7 @@ die() { printf 'ERRO: %s\n' "$*" >&2; exit 1; }
 log() { printf '\n==> %s\n' "$*"; }
 
 usage() {
-  sed -n '3,29p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,31p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -73,6 +77,8 @@ while [[ $# -gt 0 ]]; do
     --poweroff-on-vm-exit) POWEROFF_ON_VM_EXIT=1; shift ;;
     --deb) shift; DEB_PATH="${1:-}"; shift ;;
     --deb=*) DEB_PATH="${1#--deb=}"; shift ;;
+    --wifi-ssid) shift; WIFI_SSID="${1:-}"; shift ;;
+    --wifi-ssid=*) WIFI_SSID="${1#--wifi-ssid=}"; shift ;;
     --nested-virt) NESTED_VIRT=1; shift ;;
     --lock-tty) LOCK_TTY=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -126,6 +132,15 @@ cat > "$OVERLAY/reims-os/install.conf" <<EOF
 INSTALL_USER="${APPLIANCE_USER}"
 SETUP_FLAGS="${EXTRA_FLAGS}"
 EOF
+
+if [[ -n "$WIFI_SSID" ]]; then
+  log "Incluindo configuracao Wi-Fi pre-definida para o primeiro boot: ${WIFI_SSID}"
+  {
+    printf 'WIFI_SSID=%q\n' "$WIFI_SSID"
+    printf 'WIFI_PASSWORD=%q\n' "$WIFI_PASSWORD"
+  } > "$OVERLAY/reims-os/wifi.conf"
+  chmod 0600 "$OVERLAY/reims-os/wifi.conf"
+fi
 
 if [[ -n "$DEB_PATH" ]]; then
   cp -f "$DEB_PATH" "$OVERLAY/reims-os/deb/"
