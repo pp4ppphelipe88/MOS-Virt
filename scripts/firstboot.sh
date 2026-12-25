@@ -37,25 +37,10 @@ find_wifi_iface() {
   return 1
 }
 
-apply_preconfigured_wifi() {
-  [[ -r "$WIFI_CONF" ]] || return 0
-  # shellcheck disable=SC1090
-  . "$WIFI_CONF"
-  [[ -n "${WIFI_SSID:-}" ]] || return 0
-
-  command -v rfkill >/dev/null 2>&1 && rfkill unblock wifi >/dev/null 2>&1 || true
-
-  local iface
-  iface="$(find_wifi_iface || true)"
-  if [[ -z "$iface" ]]; then
-    echo "AVISO: Nenhum adaptador Wi-Fi encontrado para conectar em '${WIFI_SSID}'."
-    return 0
-  fi
-
-  echo "Conectando ao Wi-Fi '${WIFI_SSID}' na interface ${iface}..."
-  if command -v netplan >/dev/null 2>&1; then
-    export WF_IFACE="$iface" WF_SSID="$WIFI_SSID" WF_PASS="${WIFI_PASSWORD:-}"
-    python3 - <<'PY'
+apply_wifi_netplan() {
+  local iface="$1" ssid="$2" pw="${3:-}"
+  export WF_IFACE="$iface" WF_SSID="$ssid" WF_PASS="$pw"
+  python3 - <<'PY'
 import json, os
 iface = os.environ["WF_IFACE"]
 ssid = os.environ["WF_SSID"]
@@ -79,9 +64,62 @@ with open(out, "w", encoding="utf-8") as f:
     f.write("\n".join(lines) + "\n")
 os.chmod(out, 0o600)
 PY
-    netplan apply >/dev/null 2>&1 || true
-    sleep 8
+  netplan apply >/dev/null 2>&1 || true
+  sleep 8
+}
+
+apply_preconfigured_wifi() {
+  [[ -r "$WIFI_CONF" ]] || return 0
+  # shellcheck disable=SC1090
+  . "$WIFI_CONF"
+  [[ -n "${WIFI_SSID:-}" ]] || return 0
+
+  command -v rfkill >/dev/null 2>&1 && rfkill unblock wifi >/dev/null 2>&1 || true
+
+  local iface
+  iface="$(find_wifi_iface || true)"
+  if [[ -z "$iface" ]]; then
+    echo "AVISO: Nenhum adaptador Wi-Fi encontrado para conectar em '${WIFI_SSID}'."
+    return 0
   fi
+
+  echo "Conectando ao Wi-Fi '${WIFI_SSID}' na interface ${iface}..."
+  if command -v netplan >/dev/null 2>&1; then
+    apply_wifi_netplan "$iface" "$WIFI_SSID" "${WIFI_PASSWORD:-}"
+  fi
+}
+
+interactive_wifi_setup() {
+  local iface ssid pw
+  iface="$(find_wifi_iface || true)"
+  [[ -n "$iface" ]] || return 1
+  command -v netplan >/dev/null 2>&1 || return 1
+  [[ -t 0 ]] || return 1
+
+  command -v rfkill >/dev/null 2>&1 && rfkill unblock wifi >/dev/null 2>&1 || true
+  ip link set "$iface" up >/dev/null 2>&1 || true
+
+  echo
+  echo "Adaptador Wi-Fi detectado: ${iface}"
+  if command -v iw >/dev/null 2>&1; then
+    echo "Redes Wi-Fi proximas:"
+    iw dev "$iface" scan 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p' | awk 'NF && !seen[$0]++' | head -n 20 || true
+    echo
+  fi
+  echo "Digite o nome da rede Wi-Fi (SSID) ou pressione Enter para pular:"
+  read -r ssid
+  [[ -n "$ssid" ]] || return 1
+  echo "Digite a senha do Wi-Fi '${ssid}' (ou Enter se rede aberta):"
+  read -r -s pw
+  echo
+  echo "Conectando em '${ssid}'..."
+  apply_wifi_netplan "$iface" "$ssid" "$pw"
+  # Salva temporariamente para o setup-appliance.sh migrar ao NetworkManager
+  {
+    printf 'WIFI_SSID=%q\n' "$ssid"
+    printf 'WIFI_PASSWORD=%q\n' "$pw"
+  } > "$WIFI_CONF"
+  chmod 0600 "$WIFI_CONF"
 }
 
 if ! has_internet; then
@@ -89,8 +127,15 @@ if ! has_internet; then
 fi
 
 if ! has_internet; then
+  echo "Sem conexao com a internet ainda."
+  if interactive_wifi_setup && has_internet; then
+    echo "Wi-Fi conectado com sucesso!"
+  fi
+fi
+
+if ! has_internet; then
   echo "Aguardando conexao com a internet para concluir a instalacao dos pacotes..."
-  echo "(Conecte um cabo Ethernet, ou pressione Ctrl+Alt+F2 para configurar Wi-Fi via netplan.)"
+  echo "(Conecte um cabo Ethernet, ou pressione Ctrl+Alt+F2 para configurar Wi-Fi.)"
   for ((i = 1; i <= 30; i++)); do
     if has_internet; then
       echo "Conexao detectada!"

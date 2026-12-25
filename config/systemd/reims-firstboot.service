@@ -3,12 +3,17 @@ Description=MOS-Virt / OSX-REIMS OS - Provisionamento do primeiro boot
 After=network-online.target
 Wants=network-online.target
 Before=getty@tty1.service
+Conflicts=getty@tty1.service
 ConditionPathExists=/opt/osx-reims-os/setup-pending
 
 [Service]
 Type=oneshot
-StandardOutput=journal+console
-StandardError=journal+console
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
 RemainAfterExit=no
 TimeoutStartSec=0
 ExecStart=/opt/osx-reims-os/scripts/firstboot.sh
