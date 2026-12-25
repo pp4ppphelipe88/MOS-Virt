@@ -216,7 +216,37 @@ with open(path, "w", encoding="utf-8") as f:
 print(f"grub.cfg atualizado: kernel={kernel} initrd={initrd}")
 PY
 
-# Também verifica se /boot/grub/loopback.cfg existe (nao altera, apenas loga)
+# Tambem atualiza /boot/grub/loopback.cfg se ele tiver entradas proprias (usado por Ventoy/GRUB2 loopback)
+LOOPBACK_ARGS=()
+LOOPBACK_CFG="$WORK/loopback.cfg"
+if xorriso -osirrox on -indev "$UBUNTU_ISO" -extract /boot/grub/loopback.cfg "$LOOPBACK_CFG" >/dev/null 2>&1; then
+  chmod u+w "$LOOPBACK_CFG"
+  if grep -q '^menuentry ' "$LOOPBACK_CFG" || grep -q '^[[:space:]]*menuentry ' "$LOOPBACK_CFG"; then
+    python3 - "$LOOPBACK_CFG" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = open(path, "r", encoding="utf-8").read()
+m_linux = re.search(r'^(\s*linux\s+/casper/\S+[^\n]*?)(\s*---)', text, re.MULTILINE)
+m_initrd = re.search(r'^\s*initrd\s+(/casper/\S+)', text, re.MULTILINE)
+if m_linux:
+    initrd = m_initrd.group(1) if m_initrd else "/casper/initrd"
+    block = f'''
+menuentry "MOS-Virt / OSX-REIMS OS (Instalacao Automatica - Ventoy)" {{
+\tset gfxpayload=keep
+\t{m_linux.group(1).strip()} autoinstall "ds=nocloud;s=/cdrom/nocloud/" ---
+\tinitrd\t{initrd}
+}}
+'''
+    idx = text.find("menuentry ")
+    if idx != -1:
+        text = text[:idx] + block + "\n" + text[idx:]
+        open(path, "w", encoding="utf-8").write(text)
+        print("loopback.cfg atualizado para Ventoy")
+PY
+    LOOPBACK_ARGS=(-map "$LOOPBACK_CFG" /boot/grub/loopback.cfg)
+  fi
+fi
+
 log "Gerando ISO bootavel com xorriso replay (preserva MBR/UEFI/squashfs originais)"
 OUT_ABS="$(readlink -m -- "$OUTPUT_ISO")"
 rm -f "$OUT_ABS"
@@ -228,6 +258,7 @@ xorriso \
   -map "$OVERLAY/reims-os" /reims-os \
   -map "$OVERLAY/nocloud" /nocloud \
   -map "$GRUB_CFG" /boot/grub/grub.cfg \
+  "${LOOPBACK_ARGS[@]}" \
   -boot_image any replay
 
 log "Verificando integridade basica da ISO gerada"
