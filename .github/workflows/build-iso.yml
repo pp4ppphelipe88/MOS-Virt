@@ -105,7 +105,7 @@ jobs:
           df -h
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            xorriso p7zip-full openssl python3 curl ca-certificates
+            xorriso openssl python3 curl ca-certificates
 
       - name: Baixar ISO oficial Ubuntu Server 26.04 LTS (amd64)
         env:
@@ -114,14 +114,14 @@ jobs:
           set -euo pipefail
           URL="$INPUT_URL"
           if [[ -z "$URL" ]]; then
-            echo "Procurando ISO mais recente do Ubuntu Server 26.04 LTS (amd64)..."
+            echo "Procurando ISO estavel mais recente do Ubuntu Server 26.04 LTS (amd64)..."
             for base in \
               "https://releases.ubuntu.com/26.04/" \
-              "https://releases.ubuntu.com/resolute/" \
-              "https://cdimage.ubuntu.com/ubuntu-server/daily-live/current/"; do
+              "https://releases.ubuntu.com/26.04.1/" \
+              "https://releases.ubuntu.com/resolute/"; do
               iso_name="$(curl -fsSL "$base" 2>/dev/null \
-                | grep -oE '(ubuntu-26\.04(\.[0-9]+)?-live-server-amd64\.iso|resolute-live-server-amd64\.iso)' \
-                | sort -u | tail -n1 || true)"
+                | grep -oE 'ubuntu-26\.04(\.[0-9]+)?-live-server-amd64\.iso' \
+                | sort -V | tail -n1 || true)"
               if [[ -n "$iso_name" ]]; then
                 URL="${base}${iso_name}"
                 break
@@ -129,7 +129,7 @@ jobs:
             done
           fi
           if [[ -z "$URL" ]]; then
-            echo "ERRO: Nao foi possivel localizar automaticamente a ISO do Ubuntu Server 26.04."
+            echo "ERRO: Nao foi possivel localizar automaticamente a ISO estavel do Ubuntu Server 26.04."
             echo "Execute o workflow novamente informando 'ubuntu_iso_url'."
             exit 1
           fi

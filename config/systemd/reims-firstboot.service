@@ -1,5 +1,5 @@
 [Unit]
-Description=OSX-REIMS OS - Provisionamento do primeiro boot
+Description=MOS-Virt / OSX-REIMS OS - Provisionamento do primeiro boot
 After=network-online.target
 Wants=network-online.target
 Before=getty@tty1.service
@@ -10,7 +10,8 @@ Type=oneshot
 StandardOutput=journal+console
 StandardError=journal+console
 RemainAfterExit=no
-ExecStart=/opt/osx-reims-os/firstboot.sh
+TimeoutStartSec=0
+ExecStart=/opt/osx-reims-os/scripts/firstboot.sh
 
 [Install]
 WantedBy=multi-user.target

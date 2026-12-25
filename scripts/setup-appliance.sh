@@ -186,7 +186,7 @@ fi
 log "Instalando base grafica minima ($DISPLAY_MODE), audio PipeWire e integracao de sistema"
 COMMON_PKGS=(
   bash sudo coreutils util-linux pciutils iproute2 networkd-dispatcher
-  curl ca-certificates less python3 procps
+  curl ca-certificates less python3 procps locales openssh-server
   dbus-user-session libnotify-bin polkitd
   pipewire pipewire-pulse wireplumber libspa-0.2-bluetooth-
   libvulkan1 vulkan-tools mesa-vulkan-drivers
@@ -247,6 +247,12 @@ EOF
 else
   usermod -aG seat "$APPLIANCE_USER" >/dev/null 2>&1 || true
   systemctl enable --now seatd.service >/dev/null 2>&1 || true
+fi
+
+# Gera locale pt_BR.UTF-8 com seguranca (apos a instalacao offline em en_US.UTF-8)
+if command -v locale-gen >/dev/null 2>&1; then
+  sed -i 's/^# *pt_BR.UTF-8 UTF-8/pt_BR.UTF-8 UTF-8/' /etc/locale.gen 2>/dev/null || true
+  locale-gen pt_BR.UTF-8 >/dev/null 2>&1 || true
 fi
 
 # --- 5. Driver Vulkan / GPU ---------------------------------------------------

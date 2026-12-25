@@ -1,12 +1,20 @@
 #cloud-config
 # Template Subiquity autoinstall para Ubuntu Server 26.04 LTS (amd64)
-# Preenchido automaticamente por scripts/build-iso.sh
+# Configurado para ser estavel e funcionar 100% OFFLINE durante a instalacao.
+# Os pacotes do MOS-Virt / OSX-REIMS OS sao instalados no primeiro boot
+# (scripts/firstboot.sh), evitando crashes do Subiquity sem internet.
 autoinstall:
   version: 1
-  locale: pt_BR.UTF-8
+  refresh-installer:
+    update: false
+  locale: en_US.UTF-8
   keyboard:
     layout: br
   timezone: America/Sao_Paulo
+  apt:
+    geoip: false
+    fallback: offline-install
+  updates: none
   interactive-sections:
     # Mantem a escolha do disco interativa por seguranca (evita formatar o SSD errado)
     - storage
@@ -15,37 +23,12 @@ autoinstall:
     username: __USERNAME__
     password: "__PASSWORD_HASH__"
   ssh:
-    install-server: true
+    install-server: false
     allow-pw: true
-  updates: security
-  packages:
-    - curl
-    - ca-certificates
-    - pciutils
   late-commands:
     - mkdir -p /target/opt/osx-reims-os
-    - cp -a /cdrom/reims-os/. /target/opt/osx-reims-os/
-    - chmod +x /target/opt/osx-reims-os/scripts/*
+    - cp -r /cdrom/reims-os/. /target/opt/osx-reims-os/
+    - chmod 0755 /target/opt/osx-reims-os/scripts/*
     - touch /target/opt/osx-reims-os/setup-pending
-    - |
-      cat > /target/opt/osx-reims-os/firstboot.sh <<'EOF'
-      #!/usr/bin/env bash
-      set -euo pipefail
-      LOG="/var/log/osx-reims-os-firstboot.log"
-      exec > >(tee -a "$LOG") 2>&1
-      echo "=== OSX-REIMS OS: primeiro boot ==="
-      DEB="$(find /opt/osx-reims-os/deb -maxdepth 1 -name 'osx-reims_*_amd64.deb' -print -quit || true)"
-      ARGS=(--user "__USERNAME__" --yes __SETUP_FLAGS__)
-      if [[ -n "$DEB" ]]; then
-        ARGS+=(--deb "$DEB")
-      fi
-      /opt/osx-reims-os/scripts/setup-appliance.sh "${ARGS[@]}"
-      rm -f /opt/osx-reims-os/setup-pending
-      systemctl disable reims-firstboot.service || true
-      echo "=== Concluido! Reiniciando em 5 segundos... ==="
-      sleep 5
-      systemctl reboot
-      EOF
-    - chmod +x /target/opt/osx-reims-os/firstboot.sh
     - cp /target/opt/osx-reims-os/config/systemd/reims-firstboot.service /target/etc/systemd/system/reims-firstboot.service
     - curtin in-target --target=/target -- systemctl enable reims-firstboot.service

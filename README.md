@@ -108,7 +108,12 @@ Este repositório já inclui o workflow [`.github/workflows/build-iso.yml`](.git
 2. Abra a aba **Actions → MOS-Virt - Validate & Build ISO → Run workflow**.
 3. Escolha as opções desejadas (`display_mode`, `gpu_mode`, `autostart_vm_id`, `poweroff_on_vm_exit`, etc.) e clique em **Run workflow**.
 4. Ao finalizar, baixe o artifact **`mos-virt-osx-reims-os-26.04-amd64-iso`** (contém a `.iso` e o `.sha256`).
-5. Grave a ISO em um pendrive (Rufus, Ventoy ou `dd`). No primeiro boot após instalar, basta colocar seu `osx-reims_*_amd64.deb` oficial em um pendrive (ou enviar via SSH) que o sistema detecta e instala.
+5. Grave a ISO em um pendrive usando **modo DD** no Rufus (ou `dd` / BalenaEtcher — evita erros do instalador na hora de ler o `/cdrom`). No primeiro boot após instalar, basta colocar seu `osx-reims_*_amd64.deb` oficial em um pendrive (ou enviar via SSH) que o sistema detecta e instala.
+
+> **Dicas se o instalador já crashou antes:**
+> - Escolha **`MOS-Virt / OSX-REIMS OS (Instalacao Automatica)`** no menu de boot (ou **`Automatica - Safe Graphics`** se a GPU der tela preta/crash).
+> - A instalação é **100% offline-safe** (não tenta atualizar o instalador nem baixar pacotes durante o Subiquity; os pacotes são instalados no primeiro boot).
+> - Se o disco alvo já teve partições antigas (LVM/RAID/macOS), limpe a tabela antes com `sudo wipefs -a /dev/sdX` (no shell do instalador).
 
 ---
 
