@@ -65,6 +65,24 @@ on:
         required: false
         type: string
         default: ""
+      publish_release:
+        description: "Publicar a ISO em GitHub Releases (download muito mais rapido)"
+        required: false
+        type: boolean
+        default: true
+      upload_artifact:
+        description: "Tambem salvar a ISO como Artifact do Actions"
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: "Tag da Release (vazio = build-<numero>)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
 
 jobs:
   validate:
@@ -185,7 +203,74 @@ jobs:
           ls -lh out/
           cat out/*.sha256
 
+      - name: Publicar ISO em GitHub Releases
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IN_TAG: ${{ inputs.release_tag }}
+          RUN_NUM: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          OUT_ISO="out/mos-virt-osx-reims-os-26.04-amd64.iso"
+          ISO_NAME="$(basename "$OUT_ISO")"
+          TAG="${IN_TAG:-build-${RUN_NUM}}"
+          LIMIT_BYTES=$((2000 * 1024 * 1024))
+          SIZE_BYTES="$(stat -c%s "$OUT_ISO")"
+          mkdir -p release-assets
+
+          # GitHub Releases aceita no maximo 2 GiB por arquivo.
+          if (( SIZE_BYTES <= LIMIT_BYTES )); then
+            echo "ISO tem $((SIZE_BYTES / 1024 / 1024)) MiB (<= 2000 MiB): enviando arquivo unico."
+            cp -f "$OUT_ISO" "out/${ISO_NAME}.sha256" release-assets/
+            NOTES="ISO bootavel do MOS-Virt (OSX-REIMS OS). Baixe o arquivo \`.iso\` abaixo e copie para o Ventoy."
+          else
+            echo "ISO tem $((SIZE_BYTES / 1024 / 1024)) MiB (> 2000 MiB): dividindo em partes de 1900 MiB para o limite do GitHub Releases."
+            split -b 1900M -d -a 2 "$OUT_ISO" "release-assets/${ISO_NAME}.part"
+            cp -f "out/${ISO_NAME}.sha256" release-assets/
+            # Script Windows para juntar em um clique
+            cat > release-assets/juntar-iso.bat <<EOF
+          @echo off
+          setlocal
+          cd /d "%~dp0"
+          echo Juntando partes em ${ISO_NAME}...
+          copy /b "${ISO_NAME}.part*" "${ISO_NAME}"
+          if errorlevel 1 (
+            echo ERRO ao juntar as partes. Verifique se todas foram baixadas na mesma pasta.
+            pause
+            exit /b 1
+          )
+          echo Pronto! Agora copie ${ISO_NAME} para o pendrive Ventoy.
+          pause
+          EOF
+            # Script Linux/macOS para juntar
+            cat > release-assets/juntar-iso.sh <<EOF
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "\$(dirname "\$0")"
+          cat "${ISO_NAME}.part"* > "${ISO_NAME}"
+          sha256sum -c "${ISO_NAME}.sha256"
+          echo "Pronto! ${ISO_NAME} montada e verificada."
+          EOF
+            chmod +x release-assets/juntar-iso.sh
+            NOTES="A ISO excede o limite de 2 GiB por arquivo do GitHub Releases ($((SIZE_BYTES / 1024 / 1024)) MiB), entao foi dividida em partes de 1900 MiB.
+
+          **Como montar a ISO:**
+          - **Windows:** baixe todos os arquivos \`.part*\` e o \`juntar-iso.bat\` para a mesma pasta e dê dois cliques em \`juntar-iso.bat\`.
+          - **Linux/macOS:** execute \`bash juntar-iso.sh\` na pasta onde baixou os arquivos."
+          fi
+
+          ls -lh release-assets/
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "MOS-Virt (${TAG})" \
+              --notes "$NOTES" \
+              --latest
+          fi
+
       - name: Publicar ISO como Artifact
+        if: ${{ inputs.upload_artifact }}
         uses: actions/upload-artifact@v4
         with:
           name: mos-virt-osx-reims-os-26.04-amd64-iso

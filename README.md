@@ -111,7 +111,8 @@ Este repositório já inclui o workflow [`.github/workflows/build-iso.yml`](.git
 1. *(Recomendado)* Em **Settings → Secrets and variables → Actions → New repository secret**, crie o secret `APPLIANCE_PASSWORD` com a senha desejada para o usuário operador (se omitir, o workflow usa `reims` como senha inicial — troque após instalar).
 2. Abra a aba **Actions → MOS-Virt - Validate & Build ISO → Run workflow**.
 3. Escolha as opções desejadas (`display_mode`, `gpu_mode`, `autostart_vm_id`, `poweroff_on_vm_exit`, etc.) e clique em **Run workflow**.
-4. Ao finalizar, baixe o artifact **`mos-virt-osx-reims-os-26.04-amd64-iso`** (contém a `.iso` e o `.sha256`).
+4. Ao finalizar, abra a aba **Releases** do repositório e baixe a ISO (muito mais rápido que Artifacts).
+   - Se a ISO ficar acima do limite de 2 GiB do GitHub Releases, ela é dividida automaticamente em partes de 1900 MiB junto com **`juntar-iso.bat`** (Windows) e **`juntar-iso.sh`** (Linux/macOS) — baixe tudo na mesma pasta e dê dois cliques em `juntar-iso.bat`.
 5. Grave a ISO em um pendrive usando **modo DD** no Rufus (ou `dd` / BalenaEtcher — evita erros do instalador na hora de ler o `/cdrom`). No primeiro boot após instalar, basta colocar seu `osx-reims_*_amd64.deb` oficial em um pendrive (ou enviar via SSH) que o sistema detecta e instala.
 
 > **Dicas se o instalador já crashou antes:**
